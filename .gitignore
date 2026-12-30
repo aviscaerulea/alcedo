@@ -1,0 +1,26 @@
+# デフォルト全除外
+*
+
+# 管理対象ファイル
+!/.gitignore
+
+# 管理対象内の除外：秘匿情報
+.env
+.env.*
+!.env.example
+credentials.json
+*.local.*
+*.pem
+*.key
+
+# 管理対象内の除外：生成物・キャッシュ
+__pycache__/
+*.pyc
+node_modules/
+.venv/
+dist/
+build/
+
+# 管理対象内の除外：OS
+.DS_Store
+Thumbs.db
