@@ -3,6 +3,26 @@
 
 # 管理対象ファイル
 !/.gitignore
+!/CLAUDE.md
+!/Cargo.lock
+!/Cargo.toml
+!/README.md
+!/Taskfile.yml
+!/build.rs
+!/rapiq.manifest
+!/spec.md
+
+# 管理対象ディレクトリ
+!/assets/
+!/assets/**
+!/e2e/
+!/e2e/**
+!/examples/
+!/examples/**
+!/scripts/
+!/scripts/**
+!/src/
+!/src/**
 
 # 管理対象内の除外：秘匿情報
 .env

@@ -1,0 +1,858 @@
+//! ドライブごとの索引、アプリ、履歴をまとめた検索。
+
+use crate::history::{History, starts_with_drive};
+use crate::index::Index;
+use crate::merge::narrow;
+use crate::normalize::normalize;
+use crate::protocol::Position;
+use crate::scope::{Rules, Scope, extension};
+use crate::search::{Query, search};
+use crate::settings::Settings;
+use crate::store::{self, Saved};
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// 検索に並列で使うスレッドの数。
+const THREADS: usize = 4;
+
+/// スタートメニューのアプリ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct App {
+    /// 表示する名前。
+    pub name: String,
+    /// アプリを見分ける Windows の識別子。
+    pub id: String,
+}
+
+/// 検索で見つかったもの。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    /// アプリ。
+    App(App),
+    /// ファイルかフォルダー。
+    File {
+        /// フルパス。
+        path: String,
+        /// フォルダーかどうか。
+        folder: bool,
+    },
+}
+
+impl Found {
+    /// 表示する名前。
+    pub fn name(&self) -> &str {
+        match self {
+            Found::App(app) => &app.name,
+            Found::File { path, .. } => path.rsplit('\\').next().unwrap_or(path),
+        }
+    }
+
+    /// 履歴で見分けるための文字列。
+    fn key(&self) -> String {
+        match self {
+            Found::App(app) => app_key(&app.id),
+            Found::File { path, .. } => path.clone(),
+        }
+    }
+}
+
+/// 除外に足すもの。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exclusion {
+    /// フォルダーのパス。
+    Path(String),
+    /// どこにあっても除外するフォルダー名。
+    Name(String),
+    /// 拡張子。
+    Extension(String),
+}
+
+/// ドライブの索引の状態。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// ドライブ名（例：`C:`）。
+    pub drive: String,
+    /// 索引にある件数。
+    pub count: usize,
+    /// 最後に更新した日時（1970 年からの秒数、まだなら 0）。
+    pub updated: u64,
+    /// 最後の更新が失敗したときの理由。
+    pub error: Option<String>,
+}
+
+/// 1 つのドライブの索引。
+#[derive(Clone)]
+pub(crate) struct Drive {
+    pub(crate) name: String,
+    pub(crate) index: Arc<Index>,
+    pub(crate) position: Position,
+    pub(crate) updated: u64,
+    pub(crate) error: Option<String>,
+    pub(crate) wants_full: bool,
+    pub(crate) due: bool,
+    pub(crate) checked: u64,
+    opened: Vec<(String, u32)>,
+}
+
+/// 直前の除外の取り消しに要る情報。
+struct Undo {
+    rules: Rules,
+    before: Vec<Drive>,
+    after: Vec<Arc<Index>>,
+}
+
+/// 書き換わる状態のすべて。
+pub(crate) struct State {
+    pub(crate) settings: Settings,
+    pub(crate) drives: Vec<Drive>,
+    apps: Arc<Vec<App>>,
+    history: History,
+    undo: Option<Undo>,
+}
+
+/// 検索の中心。
+pub struct Engine {
+    folder: PathBuf,
+    state: Mutex<State>,
+    wake: Condvar,
+}
+
+impl Engine {
+    /// 設定、履歴、保存した索引の読み込み。
+    ///
+    /// `folder` はそれらを置くフォルダーで、なければ作る。
+    pub fn open(folder: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(folder)?;
+        let settings = Settings::load(&folder.join("settings.toml"))?;
+        let history = History::load(&folder.join("history.toml"));
+        let drives = drive_names(&settings.rules)
+            .into_iter()
+            .map(|name| {
+                let saved =
+                    store::load(&index_path(folder, &name), &settings.rules).unwrap_or_default();
+                Drive::new(name, saved, &history)
+            })
+            .collect();
+        let state = State {
+            settings,
+            drives,
+            apps: Arc::default(),
+            history,
+            undo: None,
+        };
+        Ok(Engine {
+            folder: folder.to_owned(),
+            state: Mutex::new(state),
+            wake: Condvar::new(),
+        })
+    }
+
+    /// 検索。
+    ///
+    /// 開いたことのあるもの、アプリ、名前の一致の良さと更新日時の順に、`limit` 件まで返す。
+    /// 名前に当たらず、フォルダー名だけに当たるものは後ろに置く。
+    pub fn search(&self, text: &str, limit: usize) -> Vec<Found> {
+        let query = Query::new(text);
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let (drives, apps, ranked) = {
+            let state = self.lock();
+            let ranked: Vec<String> = state
+                .history
+                .ranked(now())
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            (state.drives.clone(), state.apps.clone(), ranked)
+        };
+
+        let mut by_name = Vec::new();
+        let mut by_folder = Vec::new();
+        let mut shown: HashSet<(usize, u32)> = HashSet::new();
+        let mut shown_apps: HashSet<&str> = HashSet::new();
+        let places: HashMap<&str, (usize, u32)> = drives
+            .iter()
+            .enumerate()
+            .flat_map(|(at, drive)| {
+                drive
+                    .opened
+                    .iter()
+                    .map(move |(path, id)| (path.as_str(), (at, *id)))
+            })
+            .collect();
+        let apps_by_key: HashMap<String, &App> =
+            apps.iter().map(|app| (app_key(&app.id), app)).collect();
+        for key in &ranked {
+            if let Some(app) = apps_by_key.get(key) {
+                if query.grade(&normalize(&app.name)).is_some() {
+                    shown_apps.insert(&app.id);
+                    by_name.push(Found::App((*app).clone()));
+                }
+            } else if let Some(&(at, id)) = places.get(key.as_str())
+                && let Some(grade) = drives[at].index.grade(&query, id)
+            {
+                shown.insert((at, id));
+                let list = if grade > 0 {
+                    &mut by_name
+                } else {
+                    &mut by_folder
+                };
+                list.push(found(&drives[at].index, id));
+            }
+        }
+
+        let mut graded: Vec<(u8, &App)> = apps
+            .iter()
+            .filter(|app| !shown_apps.contains(app.id.as_str()))
+            .filter_map(|app| Some((query.grade(&normalize(&app.name))?, app)))
+            .collect();
+        graded.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        by_name.extend(graded.into_iter().map(|(_, app)| Found::App(app.clone())));
+
+        let mut hits: Vec<_> = drives
+            .iter()
+            .enumerate()
+            .flat_map(|(at, drive)| {
+                search(&drive.index, &query, limit + ranked.len(), THREADS)
+                    .into_iter()
+                    .map(move |hit| (hit, at))
+            })
+            .filter(|(hit, at)| !shown.contains(&(*at, hit.id)))
+            .collect();
+        hits.sort_unstable_by(|a, b| b.cmp(a));
+        for (hit, at) in hits.into_iter().take(limit) {
+            let list = if hit.in_name() {
+                &mut by_name
+            } else {
+                &mut by_folder
+            };
+            list.push(found(&drives[at].index, hit.id));
+        }
+        by_name.append(&mut by_folder);
+        by_name.truncate(limit);
+        by_name
+    }
+
+    /// 開いたことの記録。
+    pub fn opened(&self, found: &Found) -> io::Result<()> {
+        let mut state = self.lock();
+        let key = found.key();
+        state.history.record(&key, now());
+        if let Found::File { path, .. } = found
+            && let Some(drive) = state
+                .drives
+                .iter_mut()
+                .find(|d| starts_with_drive(path, &d.name))
+            && !drive.opened.iter().any(|(p, _)| p == path)
+        {
+            let place = drive.index.locate(&[path]);
+            drive
+                .opened
+                .extend(place.into_iter().map(|(p, id)| (p.to_owned(), id)));
+        }
+        state.history.save(&self.folder.join("history.toml"))
+    }
+
+    /// 見つかったものから選べる除外と、それぞれで減る件数。
+    pub fn exclusions(&self, found: &Found) -> Vec<(Exclusion, usize)> {
+        let Found::File { path, folder } = found else {
+            return Vec::new();
+        };
+        let target = if *folder {
+            Some(path.as_str())
+        } else {
+            path.rsplit_once('\\').map(|(parent, _)| parent)
+        };
+        let mut choices = Vec::new();
+        if let Some(target) = target.filter(|t| t.contains('\\')) {
+            choices.push(Exclusion::Path(target.to_owned()));
+            choices.push(Exclusion::Name(
+                target.rsplit('\\').next().unwrap_or(target).to_owned(),
+            ));
+        }
+        if !folder && let Some(extension) = extension(found.name()) {
+            choices.push(Exclusion::Extension(extension.to_owned()));
+        }
+        choices
+            .into_iter()
+            .map(|choice| {
+                let count = self.count(&choice);
+                (choice, count)
+            })
+            .collect()
+    }
+
+    /// 除外を足したときに減る件数。
+    pub fn count(&self, exclusion: &Exclusion) -> usize {
+        let indexes: Vec<Arc<Index>> = self.lock().drives.iter().map(|d| d.index.clone()).collect();
+        let count = |index: &Index| match exclusion {
+            Exclusion::Path(path) => match index.locate(&[path]).first() {
+                Some(&(_, target)) if index.is_folder(target) => {
+                    index.count_removed(|id| id == target, None)
+                }
+                _ => 0,
+            },
+            Exclusion::Name(name) => {
+                let name = normalize(name.trim());
+                index.count_removed(|id| index.normalized_name(id) == name, None)
+            }
+            Exclusion::Extension(extension) => {
+                let extension = normalize(extension.trim().trim_start_matches('.'));
+                index.count_removed(|_| false, Some(&extension))
+            }
+        };
+        indexes.iter().map(|index| count(index)).sum()
+    }
+
+    /// 除外の追加。
+    ///
+    /// 当たるものをすぐに索引から消し、設定を保存する。
+    pub fn exclude(&self, exclusion: &Exclusion) -> io::Result<()> {
+        let mut state = self.lock();
+        let mut settings = state.settings.clone();
+        let (list, text) = match exclusion {
+            Exclusion::Path(path) => (&mut settings.rules.folder_paths, path),
+            Exclusion::Name(name) => (&mut settings.rules.folder_names, name),
+            Exclusion::Extension(extension) => (&mut settings.rules.extensions, extension),
+        };
+        list.push(text.clone());
+        settings.save(&self.settings_path())?;
+        let rules = std::mem::replace(&mut state.settings, settings).rules;
+        let before = state.drives.clone();
+        state.narrow();
+        let after = state.drives.iter().map(|d| d.index.clone()).collect();
+        state.undo = Some(Undo {
+            rules,
+            before,
+            after,
+        });
+        Ok(())
+    }
+
+    /// 直前の除外の取り消し。
+    ///
+    /// 取り消せるものがなければ何もせず、`false` を返す。
+    pub fn undo_exclusion(&self) -> io::Result<bool> {
+        let mut state = self.lock();
+        let Some(undo) = state.undo.take() else {
+            return Ok(false);
+        };
+        let settings = Settings {
+            rules: undo.rules,
+            ..state.settings.clone()
+        };
+        settings.save(&self.settings_path())?;
+        state.settings = settings;
+        let untouched = state.drives.len() == undo.after.len()
+            && state
+                .drives
+                .iter()
+                .zip(&undo.after)
+                .all(|(d, after)| Arc::ptr_eq(&d.index, after));
+        if untouched {
+            state.drives = undo.before;
+        } else {
+            state.want_full();
+            self.wake.notify_all();
+        }
+        Ok(true)
+    }
+
+    /// 取り消しに使う情報の破棄。
+    pub fn forget_undo(&self) {
+        self.lock().undo = None;
+    }
+
+    /// 今の設定。
+    pub fn settings(&self) -> Settings {
+        self.lock().settings.clone()
+    }
+
+    /// 設定の保存と反映。
+    ///
+    /// 対象が増える変更のときは、索引の更新をすぐに始める。
+    pub fn apply(&self, settings: Settings) -> io::Result<()> {
+        settings.save(&self.settings_path())?;
+        let mut state = self.lock();
+        let old = std::mem::replace(&mut state.settings, settings);
+        state.undo = None;
+        if state.settings.rules != old.rules {
+            let widened = widens(&old.rules, &state.settings.rules);
+            let names = drive_names(&state.settings.rules);
+            let mut drives = std::mem::take(&mut state.drives);
+            state.drives = names
+                .into_iter()
+                .map(|name| match drives.iter().position(|d| d.name == name) {
+                    Some(at) => drives.swap_remove(at),
+                    None => Drive::new(name, Saved::default(), &state.history),
+                })
+                .collect();
+            state.narrow();
+            if widened {
+                state.want_full();
+            }
+        }
+        self.wake.notify_all();
+        Ok(())
+    }
+
+    /// すべてのドライブの更新の依頼。
+    pub fn update_now(&self) {
+        self.lock().drives.iter_mut().for_each(|d| d.due = true);
+        self.wake.notify_all();
+    }
+
+    /// ドライブごとの索引の状態。
+    pub fn status(&self) -> Vec<Status> {
+        self.lock()
+            .drives
+            .iter()
+            .map(|d| Status {
+                drive: d.name.clone(),
+                count: d.index.len(),
+                updated: d.updated,
+                error: d.error.clone(),
+            })
+            .collect()
+    }
+
+    /// アプリの一覧の差し替え。
+    pub fn set_apps(&self, apps: Vec<App>) {
+        self.lock().apps = Arc::new(apps);
+    }
+
+    /// 索引の保存。
+    pub fn save(&self) -> io::Result<()> {
+        let (rules, drives) = {
+            let state = self.lock();
+            (state.settings.rules.clone(), state.drives.clone())
+        };
+        for drive in drives.iter().filter(|d| d.updated > 0 && !d.wants_full) {
+            self.save_drive(&rules, drive)?;
+        }
+        Ok(())
+    }
+
+    /// 1 つのドライブの索引の保存。
+    pub(crate) fn save_drive(&self, rules: &Rules, drive: &Drive) -> io::Result<()> {
+        store::save(
+            &index_path(&self.folder, &drive.name),
+            rules,
+            &drive.index,
+            drive.position,
+            drive.updated,
+        )
+    }
+
+    /// 更新した索引の取り込み。
+    ///
+    /// `rules` は更新を始めたときの指定で、途中で変わっていれば今の指定に合わせる。
+    /// 検索を待たせないように、時間のかかる処理は状態を占有せずに行う。
+    pub(crate) fn commit(&self, name: &str, index: Index, rules: &Rules) {
+        let known = self.lock().history.paths_in(name);
+        let known: Vec<&str> = known.iter().map(String::as_str).collect();
+        let mut opened: Vec<(String, u32)> = index
+            .locate(&known)
+            .into_iter()
+            .map(|(path, id)| (path.to_owned(), id))
+            .collect();
+        let index = Arc::new(index);
+
+        let mut state = self.lock();
+        let State {
+            settings,
+            drives,
+            history,
+            ..
+        } = &mut *state;
+        let Some(drive) = drives.iter_mut().find(|d| d.name == name) else {
+            return;
+        };
+        if settings.rules != *rules {
+            drive.set_index(narrow(&index, &Scope::new(&settings.rules), name), history);
+            return;
+        }
+        let paths = history.paths_in(name);
+        let added: Vec<&str> = paths
+            .iter()
+            .map(String::as_str)
+            .filter(|path| !known.contains(path))
+            .collect();
+        opened.extend(
+            index
+                .locate(&added)
+                .into_iter()
+                .map(|(path, id)| (path.to_owned(), id)),
+        );
+        drive.opened = opened;
+        drive.index = index;
+    }
+
+    /// 状態の占有。
+    pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 更新の合図か、`limit` の経過までの待機。
+    pub(crate) fn wait<'a>(
+        &self,
+        state: MutexGuard<'a, State>,
+        limit: std::time::Duration,
+    ) -> MutexGuard<'a, State> {
+        self.wake
+            .wait_timeout(state, limit)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+    }
+
+    /// 設定ファイルのパス。
+    fn settings_path(&self) -> PathBuf {
+        self.folder.join("settings.toml")
+    }
+}
+
+impl Drive {
+    /// 保存した索引からの作成。
+    fn new(name: String, saved: Saved, history: &History) -> Self {
+        let mut drive = Drive {
+            name,
+            wants_full: false,
+            due: true,
+            checked: 0,
+            index: Arc::default(),
+            position: saved.position,
+            updated: saved.updated,
+            error: None,
+            opened: Vec::new(),
+        };
+        drive.set_index(saved.index, history);
+        drive
+    }
+
+    /// 索引の差し替え。
+    fn set_index(&mut self, index: Index, history: &History) {
+        let paths = history.paths_in(&self.name);
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        self.opened = index
+            .locate(&paths)
+            .into_iter()
+            .map(|(path, id)| (path.to_owned(), id))
+            .collect();
+        self.index = Arc::new(index);
+    }
+}
+
+impl State {
+    /// 今の指定から外れたものの、索引からの除去。
+    fn narrow(&mut self) {
+        let scope = Scope::new(&self.settings.rules);
+        let history = &self.history;
+        thread::scope(|s| {
+            for drive in &mut self.drives {
+                let scope = &scope;
+                s.spawn(move || {
+                    let index = narrow(&drive.index, scope, &drive.name);
+                    if index != *drive.index {
+                        drive.set_index(index, history);
+                    }
+                });
+            }
+        });
+    }
+
+    /// すべてのドライブの、全件の読み直しの予約。
+    fn want_full(&mut self) {
+        for drive in &mut self.drives {
+            drive.wants_full = true;
+            drive.due = true;
+        }
+    }
+}
+
+/// 索引の項目の、表示する形への変換。
+fn found(index: &Index, id: u32) -> Found {
+    Found::File {
+        path: index.path(id),
+        folder: index.is_folder(id),
+    }
+}
+
+/// 検索する場所に出てくるドライブ名。
+fn drive_names(rules: &Rules) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for root in &rules.roots {
+        if let Some(name) = root
+            .get(..2)
+            .filter(|n| n.as_bytes()[0].is_ascii_alphabetic() && n.ends_with(':'))
+        {
+            let name = name.to_ascii_uppercase();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// 指定の変更で、対象が増えうるかの判定。
+pub(crate) fn widens(old: &Rules, new: &Rules) -> bool {
+    let missing = |from: &[String], to: &[String]| from.iter().any(|text| !to.contains(text));
+    missing(&new.roots, &old.roots)
+        || missing(&old.folder_names, &new.folder_names)
+        || missing(&old.folder_paths, &new.folder_paths)
+        || missing(&old.extensions, &new.extensions)
+}
+
+/// ドライブの索引を保存するファイル。
+fn index_path(folder: &Path, drive: &str) -> PathBuf {
+    folder.join(format!("index-{}.bin", drive.trim_end_matches(':')))
+}
+
+/// アプリを履歴で見分けるための文字列。
+fn app_key(id: &str) -> String {
+    format!("app:{id}")
+}
+
+/// 今の日時（1970 年からの秒数）。
+pub(crate) fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::{Builder, Item};
+
+    struct Place(PathBuf);
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn engine(test: &str) -> (Engine, Place) {
+        let place =
+            Place(std::env::temp_dir().join(format!("rapiq-engine-{test}-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&place.0);
+        let rules = Rules {
+            roots: vec!["D:\\".into()],
+            ..Rules::default()
+        };
+        let settings = Settings {
+            rules: rules.clone(),
+            ..Settings::default()
+        };
+        std::fs::create_dir_all(&place.0).unwrap();
+        settings.save(&place.0.join("settings.toml")).unwrap();
+        let engine = Engine::open(&place.0).unwrap();
+        let scope = Scope::new(&rules);
+        let mut b = Builder::new(&scope, "D:", 5);
+        for (record, parent, name) in [(10, 5, "report"), (11, 5, "log"), (12, 11, "log")] {
+            b.folder(Item {
+                record,
+                parent,
+                modified: 0,
+                name,
+            });
+        }
+        let mut b = b.files();
+        for (record, parent, modified, name) in [
+            (20, 10, 9, "memo.txt"),
+            (21, 5, 1, "report.txt"),
+            (22, 5, 2, "old-report.txt"),
+            (23, 11, 3, "a.bak"),
+            (24, 12, 4, "b.bak"),
+            (25, 5, 5, "c.bak"),
+        ] {
+            b.file(Item {
+                record,
+                parent,
+                modified,
+                name,
+            });
+        }
+        engine.commit("D:", b.finish(), &rules);
+        engine.set_apps(vec![App {
+            name: "Report Viewer".into(),
+            id: "viewer".into(),
+        }]);
+        (engine, place)
+    }
+
+    fn names(engine: &Engine, text: &str) -> Vec<String> {
+        engine
+            .search(text, 50)
+            .iter()
+            .map(|f| f.name().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn fnd_3_puts_opened_then_apps_then_matches_then_folder_only() {
+        let (engine, _place) = engine("order");
+        assert_eq!(
+            names(&engine, "report"),
+            [
+                "Report Viewer",
+                "report.txt",
+                "report",
+                "old-report.txt",
+                "memo.txt"
+            ]
+        );
+        let old = Found::File {
+            path: "D:\\old-report.txt".into(),
+            folder: false,
+        };
+        engine.opened(&old).unwrap();
+        assert_eq!(
+            names(&engine, "report")[..2],
+            ["old-report.txt", "Report Viewer"]
+        );
+        engine
+            .opened(&Found::File {
+                path: "D:\\report\\memo.txt".into(),
+                folder: false,
+            })
+            .unwrap();
+        assert_eq!(names(&engine, "report").last().unwrap(), "memo.txt");
+    }
+
+    #[test]
+    fn fnd_3_history_survives_a_restart_and_an_update() {
+        let (engine, place) = engine("restart");
+        engine
+            .opened(&Found::App(App {
+                name: "Report Viewer".into(),
+                id: "viewer".into(),
+            }))
+            .unwrap();
+        engine
+            .opened(&Found::File {
+                path: "D:\\old-report.txt".into(),
+                folder: false,
+            })
+            .unwrap();
+        engine.lock().drives[0].updated = 1;
+        engine.save().unwrap();
+        let again = Engine::open(&place.0).unwrap();
+        assert_eq!(names(&again, "report")[0], "old-report.txt");
+    }
+
+    #[test]
+    fn exc_2_offers_exclusions_with_counts() {
+        let (engine, _place) = engine("offer");
+        let file = Found::File {
+            path: "D:\\log\\log\\b.bak".into(),
+            folder: false,
+        };
+        assert_eq!(
+            engine.exclusions(&file),
+            [
+                (Exclusion::Path("D:\\log\\log".into()), 2),
+                (Exclusion::Name("log".into()), 4),
+                (Exclusion::Extension("bak".into()), 3),
+            ]
+        );
+        let top = Found::File {
+            path: "D:\\c.bak".into(),
+            folder: false,
+        };
+        assert_eq!(
+            engine.exclusions(&top),
+            [(Exclusion::Extension("bak".into()), 3)]
+        );
+        assert!(
+            engine
+                .exclusions(&Found::App(App {
+                    name: "x".into(),
+                    id: "x".into()
+                }))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn exc_3_exc_4_exclusion_applies_at_once_and_can_be_undone() {
+        let (engine, place) = engine("undo");
+        assert_eq!(names(&engine, "bak").len(), 3);
+        engine.exclude(&Exclusion::Name("LOG".into())).unwrap();
+        assert_eq!(names(&engine, "bak"), ["c.bak"]);
+        assert_eq!(
+            Engine::open(&place.0)
+                .unwrap()
+                .settings()
+                .rules
+                .folder_names,
+            ["LOG"]
+        );
+        assert!(engine.undo_exclusion().unwrap());
+        assert_eq!(names(&engine, "bak").len(), 3);
+        assert!(
+            Engine::open(&place.0)
+                .unwrap()
+                .settings()
+                .rules
+                .folder_names
+                .is_empty()
+        );
+        assert!(!engine.undo_exclusion().unwrap());
+    }
+
+    #[test]
+    fn exc_4_undo_after_an_update_reads_everything_again() {
+        let (engine, _place) = engine("late-undo");
+        let rules = engine.settings().rules;
+        let index = (*engine.lock().drives[0].index).clone();
+        engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
+        engine.commit("D:", index, &rules);
+        assert!(names(&engine, "bak").is_empty());
+        assert!(engine.undo_exclusion().unwrap());
+        assert!(engine.lock().drives[0].wants_full);
+    }
+
+    #[test]
+    fn exc_5_removing_an_exclusion_starts_an_update() {
+        let (engine, _place) = engine("widen");
+        engine.lock().drives[0].due = false;
+        let mut settings = engine.settings();
+        settings.rules.extensions.push("bak".into());
+        engine.apply(settings.clone()).unwrap();
+        assert!(names(&engine, "bak").is_empty());
+        assert!(!engine.lock().drives[0].due);
+        settings.rules.extensions.clear();
+        engine.apply(settings).unwrap();
+        let state = engine.lock();
+        assert!(state.drives[0].due && state.drives[0].wants_full);
+    }
+
+    #[test]
+    fn set_1_places_are_added_and_removed() {
+        let (engine, _place) = engine("places");
+        let mut settings = engine.settings();
+        settings.rules.roots = vec!["e:\\work".into()];
+        engine.apply(settings).unwrap();
+        assert!(
+            names(&engine, "report")
+                .iter()
+                .all(|n| n == "Report Viewer")
+        );
+        assert_eq!(
+            engine
+                .status()
+                .iter()
+                .map(|s| s.drive.as_str())
+                .collect::<Vec<_>>(),
+            ["E:"]
+        );
+    }
+}

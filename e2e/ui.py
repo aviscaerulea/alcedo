@@ -1,0 +1,641 @@
+#!/usr/bin/env python3
+# vim: set ft=python ff=unix fenc=utf-8 ts=4 sw=4 sts=4 et :
+# /// script
+# requires-python = ">=3.12"
+# ///
+#
+# ==================================================
+# rapiq の画面テスト
+# リリースビルドの rapiq.exe を、見えないデスクトップで動かして確かめる。
+# 利用者の画面、キー操作、クリップボード、設定には触れない。場面ごとに別のプロセスで並行して実行する。
+# 検査の番号は spec.md の要件に対応する。
+#
+# 引数:
+#   sys.argv[1:]: 実行する場面の名前（省略時はすべて）
+#
+# 環境変数:
+#   RAPIQ_SHOTS: 画面の画像を置くフォルダー（省略時は撮らない）
+# ==================================================
+
+import contextlib
+import ctypes as C
+import ctypes.wintypes as W
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+import winreg
+import zlib
+from pathlib import Path
+
+EXE = Path(__file__).parent.parent / "target" / "release" / "rapiq.exe"
+
+WM_CLOSE, WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH = 0x10, 0x0C, 0x0D, 0x0E
+WM_KEYDOWN, WM_CHAR, WM_SYSKEYDOWN, WM_COMMAND, WM_HOTKEY = 0x100, 0x102, 0x104, 0x111, 0x312
+WM_SETFOCUS, WM_KILLFOCUS = 0x7, 0x8
+WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP = 0x201, 0x202, 0x204, 0x205
+WM_COPYDATA, WM_CONTEXTMENU, NIN_SELECT = 0x4A, 0x7B, 0x400
+LB_GETTEXT, LB_GETTEXTLEN, LB_GETCOUNT, LB_SETCURSEL, LB_GETCURSEL = 0x189, 0x18A, 0x18B, 0x186, 0x188
+CB_SETCURSEL, CBN_SELCHANGE = 0x14E, 1
+EM_SETSEL = 0xB1
+VK_RETURN, VK_CONTROL, VK_ESCAPE, VK_DOWN = 0x0D, 0x11, 0x1B, 0x28
+NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
+ROOTS, STATUS, UPDATE, EXCLUSIONS, EXCLUSION_REMOVE, KIND, TEXT, EXCLUSION_ADD, COUNT = 10, 13, 14, 20, 21, 22, 23, 24, 26
+OTHER_INTERVAL, HOTKEY, STARTUP, MESSAGE, SAVE, BM_CLICK = 31, 32, 33, 34, 1, 0xF5
+RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+user = C.WinDLL("user32", use_last_error=True)
+gdi = C.WinDLL("gdi32")
+kernel = C.WinDLL("kernel32", use_last_error=True)
+user.SetProcessDpiAwarenessContext(C.c_void_p(-4))
+for library, name, arguments, result in [
+    (user, "CreateWindowStationW", [W.LPCWSTR, W.DWORD, W.DWORD, C.c_void_p], C.c_void_p),
+    (user, "SetProcessWindowStation", [C.c_void_p], W.BOOL),
+    (user, "GetUserObjectInformationW", [C.c_void_p, C.c_int, C.c_void_p, W.DWORD, C.c_void_p], W.BOOL),
+    (user, "CreateDesktopW", [W.LPCWSTR, C.c_void_p, C.c_void_p, W.DWORD, W.DWORD, C.c_void_p], C.c_void_p),
+    (user, "SetThreadDesktop", [C.c_void_p], W.BOOL),
+    (user, "SendMessageW", [W.HWND, W.UINT, C.c_size_t, C.c_void_p], C.c_ssize_t),
+    (user, "PostMessageW", [W.HWND, W.UINT, C.c_size_t, C.c_ssize_t], W.BOOL),
+    (user, "FindWindowExW", [W.HWND, W.HWND, W.LPCWSTR, W.LPCWSTR], W.HWND),
+    (user, "GetDlgItem", [W.HWND, C.c_int], W.HWND),
+    (user, "DefWindowProcW", [W.HWND, W.UINT, C.c_size_t, C.c_ssize_t], C.c_ssize_t),
+    (user, "CreateWindowExW", [W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD, *[C.c_int] * 4, W.HWND, W.HMENU, W.HINSTANCE,
+                               C.c_void_p], W.HWND),
+    (user, "GetClipboardData", [W.UINT], C.c_void_p),
+    (user, "GetWindowDC", [W.HWND], W.HDC),
+    (user, "ReleaseDC", [W.HWND, W.HDC], C.c_int),
+    (user, "PrintWindow", [W.HWND, W.HDC, W.UINT], W.BOOL),
+    (gdi, "CreateCompatibleDC", [W.HDC], W.HDC),
+    (gdi, "CreateCompatibleBitmap", [W.HDC, C.c_int, C.c_int], W.HBITMAP),
+    (gdi, "SelectObject", [W.HDC, W.HGDIOBJ], W.HGDIOBJ),
+    (gdi, "GetDIBits", [W.HDC, W.HBITMAP, W.UINT, W.UINT, C.c_void_p, C.c_void_p, W.UINT], C.c_int),
+    (kernel, "GlobalLock", [C.c_void_p], C.c_void_p),
+    (kernel, "GlobalUnlock", [C.c_void_p], W.BOOL),
+]:
+    function = getattr(library, name)
+    function.argtypes, function.restype = arguments, result
+
+WindowProc = C.WINFUNCTYPE(C.c_ssize_t, W.HWND, W.UINT, C.c_size_t, C.c_ssize_t)
+
+
+class StartupInfo(C.Structure):
+    """STARTUPINFOW"""
+
+    _fields_ = [
+        ("cb", W.DWORD), ("reserved", W.LPWSTR), ("desktop", W.LPWSTR), ("title", W.LPWSTR),
+        ("numbers", W.DWORD * 8), ("show", W.WORD), ("cb2", W.WORD), ("reserved2", C.c_void_p),
+        ("handles", W.HANDLE * 3),
+    ]
+
+
+class ProcessInfo(C.Structure):
+    """PROCESS_INFORMATION"""
+
+    _fields_ = [("process", W.HANDLE), ("thread", W.HANDLE), ("pid", W.DWORD), ("tid", W.DWORD)]
+
+
+class WindowClass(C.Structure):
+    """WNDCLASSW"""
+
+    _fields_ = [
+        ("style", W.UINT), ("proc", WindowProc), ("extra", C.c_int * 2), ("instance", W.HINSTANCE),
+        ("icon", W.HANDLE), ("cursor", W.HANDLE), ("brush", W.HANDLE), ("menu", W.LPCWSTR), ("name", W.LPCWSTR),
+    ]
+
+
+class CopyData(C.Structure):
+    """COPYDATASTRUCT"""
+
+    _fields_ = [("kind", C.c_size_t), ("size", W.DWORD), ("data", C.c_void_p)]
+
+
+def until(condition, limit=8):
+    """条件が成り立つまでの待機"""
+    end = time.perf_counter() + limit
+    while time.perf_counter() < end:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return bool(condition())
+
+
+def repeat(act, condition, times=5):
+    """条件が成り立つまでの、操作の繰り返し
+
+    見えないデスクトップでは、メニューの準備やキーの状態の反映の前に操作が届くことがある。
+    """
+    for _ in range(times):
+        act()
+        if until(condition, 1):
+            return True
+    return False
+
+
+def read_text(window):
+    """ウィンドウの文字列"""
+    length = user.SendMessageW(window, WM_GETTEXTLENGTH, 0, None)
+    text = C.create_unicode_buffer(length + 1)
+    user.SendMessageW(window, WM_GETTEXT, length + 1, text)
+    return text.value
+
+
+def list_items(window):
+    """一覧のすべての行"""
+    items = []
+    for at in range(user.SendMessageW(window, LB_GETCOUNT, 0, None)):
+        text = C.create_unicode_buffer(user.SendMessageW(window, LB_GETTEXTLEN, at, None) + 1)
+        user.SendMessageW(window, LB_GETTEXT, at, text)
+        items.append(text.value)
+    return items
+
+
+class Tray:
+    """見えないデスクトップに置く、偽の通知領域
+
+    Windows はアイコンの指示を、同じデスクトップの Shell_TrayWnd へ WM_COPYDATA で送る。
+    """
+
+    def __init__(self):
+        self.calls, self.window, self.message, self.notice = [], None, 0, ""
+        ready = threading.Event()
+        threading.Thread(target=self._run, args=(ready,), daemon=True).start()
+        assert ready.wait(5)
+
+    def _run(self, ready):
+        """通知領域のウィンドウに届くメッセージの処理"""
+        assert user.SetThreadDesktop(DESKTOP_HANDLE), C.get_last_error()
+        self.proc = WindowProc(self._receive)
+        user.RegisterClassW(C.byref(WindowClass(proc=self.proc, name="Shell_TrayWnd")))
+        assert user.CreateWindowExW(0, "Shell_TrayWnd", None, 0x80000000, 0, 0, 1, 1, None, None, None, None)
+        ready.set()
+        message = W.MSG()
+        while user.GetMessageW(C.byref(message), None, 0, 0) > 0:
+            user.DispatchMessageW(C.byref(message))
+
+    def _receive(self, window, message, wparam, lparam):
+        """指示の記録"""
+        if message != WM_COPYDATA:
+            return user.DefWindowProcW(window, message, wparam, lparam)
+        copy = C.cast(lparam, C.POINTER(CopyData))[0]
+        raw = C.string_at(copy.data, copy.size)
+        call, _, owner, _, flags, notify = struct.unpack_from("<6I", raw, 4)
+        if call == NIM_ADD:
+            self.window, self.message = owner, notify
+        if call == NIM_MODIFY and flags & 0x10:
+            self.notice = raw.decode("utf-16-le", "replace")
+        self.calls.append(call)
+        return 1
+
+    def act(self, event):
+        """アイコンの操作の通知"""
+        user.PostMessageW(self.window, self.message, 60 << 16 | 60, 1 << 16 | event)
+
+
+class App:
+    """見えないデスクトップで動かす rapiq"""
+
+    def __init__(self, option=""):
+        self.tray = TRAY
+        startup = StartupInfo(cb=C.sizeof(StartupInfo), desktop=DESKTOP)
+        info = ProcessInfo()
+        line = C.create_unicode_buffer(f'"{EXE}" {option}')
+        made = kernel.CreateProcessW(None, line, None, None, False, 0, None, None, C.byref(startup), C.byref(info))
+        assert made, C.get_last_error()
+        self.process, self.pid = W.HANDLE(info.process), info.pid
+
+    def ready(self, count=1):
+        """最初の索引ができるまでの待機"""
+        assert until(lambda: user.FindWindowExW(None, None, "rapiq-bar", NAME)), "検索バーのウィンドウがない"
+        self.bar = user.FindWindowExW(None, None, "rapiq-bar", NAME)
+        assert until(lambda: user.GetDlgItem(self.bar, 101)), "検索バーの部品がない"
+        self.edit, self.list = user.GetDlgItem(self.bar, 100), user.GetDlgItem(self.bar, 101)
+        assert until(lambda: any(DATA.glob("index-*.bin"))) or not count, "索引を保存していない"
+        return self
+
+    def visible(self):
+        """検索バーを表示しているか"""
+        return bool(user.GetWindowLongW(W.HWND(self.bar), -16) & 0x10000000)
+
+    def show(self):
+        """ショートカットキーでの表示"""
+        user.PostMessageW(self.bar, WM_HOTKEY, 1, 0)
+        assert until(self.visible), "検索バーが現れない"
+
+    def type(self, text):
+        """入力欄の文字の差し替え"""
+        user.PostMessageW(self.edit, EM_SETSEL, 0, -1)
+        for letter in text:
+            user.PostMessageW(self.edit, WM_CHAR, ord(letter), 0)
+
+    def items(self):
+        """結果のうち、この PC のアプリを除いた行"""
+        return [item for item in list_items(self.list) if item.startswith(TOP)]
+
+    def finds(self, text, expected):
+        """入力した文字に対して、期待どおりの結果が並ぶまでの待機"""
+        self.type(text)
+        paths = [f"{TOP}\\{name}" for name in expected]
+        assert until(lambda: self.items() == paths), f"{text}: {self.items()} != {paths}"
+
+    def key(self, key, message=WM_KEYDOWN):
+        """入力欄でのキー入力"""
+        user.PostMessageW(self.edit, message, key, 0)
+
+    def control(self, key, char=None):
+        """Ctrl を押しながらのキー入力"""
+        ours, theirs = kernel.GetCurrentThreadId(), user.GetWindowThreadProcessId(W.HWND(self.bar), None)
+        assert user.AttachThreadInput(ours, theirs, True), C.get_last_error()
+        state = (C.c_ubyte * 256)()
+        state[VK_CONTROL] = 0x80
+        user.SetKeyboardState(state)
+        user.SendMessageW(self.edit, WM_KEYDOWN, key, None)
+        if char:
+            user.SendMessageW(self.edit, WM_CHAR, char, None)
+        user.SetKeyboardState((C.c_ubyte * 256)())
+        user.AttachThreadInput(ours, theirs, False)
+
+    def choose(self, key):
+        """開いたメニューでの選択"""
+        menu = lambda: user.FindWindowExW(None, None, "#32768", None)
+        closed = lambda: not user.IsWindowVisible(W.HWND(menu()))
+        assert until(lambda: not closed()), "メニューが現れない"
+        shoot(menu(), "menu")
+        assert repeat(lambda: user.PostMessageW(self.bar, WM_CHAR, ord(key), 0), closed), "メニューが閉じない"
+
+    def settings(self):
+        """通知領域からの、設定画面の表示"""
+        self.tray.act(NIN_SELECT)
+        return self.form()
+
+    def form(self):
+        """設定画面が現れるまでの待機"""
+        assert until(lambda: user.FindWindowExW(None, None, "rapiq-settings", None)), "設定画面が現れない"
+        form = Form(user.FindWindowExW(None, None, "rapiq-settings", None))
+        assert until(lambda: form.text(HOTKEY)), "設定画面の中身が出ない"
+        return form
+
+    def exited(self, limit=8):
+        """プロセスの終了の待機"""
+        return kernel.WaitForSingleObject(self.process, int(limit * 1000)) == 0
+
+
+class Form:
+    """設定画面"""
+
+    def __init__(self, window):
+        self.window = window
+
+    def part(self, number):
+        """部品"""
+        return user.GetDlgItem(self.window, number)
+
+    def text(self, number):
+        """部品の文字列"""
+        return read_text(self.part(number))
+
+    def write(self, number, text):
+        """部品への入力"""
+        user.SendMessageW(self.part(number), WM_SETTEXT, 0, C.create_unicode_buffer(text))
+
+    def click(self, number):
+        """ボタンのクリック"""
+        user.SendMessageW(self.part(number), BM_CLICK, 0, None)
+
+    def choose_kind(self, at):
+        """除外の種類の選択"""
+        user.SendMessageW(self.part(KIND), CB_SETCURSEL, at, None)
+        user.SendMessageW(self.window, WM_COMMAND, CBN_SELCHANGE << 16 | KIND, None)
+
+    def close(self):
+        """設定画面を閉じる操作"""
+        user.PostMessageW(self.window, WM_CLOSE, 0, 0)
+        assert until(lambda: not user.IsWindow(W.HWND(self.window)))
+
+
+def shoot(window, name):
+    """画面の画像の保存"""
+    if not (folder := os.environ.get("RAPIQ_SHOTS")):
+        return
+    area = W.RECT()
+    user.GetWindowRect(W.HWND(window), C.byref(area))
+    width, height = area.right - area.left, area.bottom - area.top
+    source = user.GetWindowDC(window)
+    target = gdi.CreateCompatibleDC(source)
+    bitmap = gdi.CreateCompatibleBitmap(source, width, height)
+    gdi.SelectObject(target, bitmap)
+    user.PrintWindow(window, target, 2)
+    header = C.create_string_buffer(struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, *[0] * 6) + bytes(16))
+    pixels = C.create_string_buffer(width * height * 4)
+    gdi.GetDIBits(target, bitmap, 0, height, pixels, header, 0)
+    user.ReleaseDC(window, source)
+    raw, rows = pixels.raw, bytearray()
+    for y in range(height):
+        row = raw[y * width * 4:(y + 1) * width * 4]
+        rows += b"\0" + bytes(value for x in range(0, len(row), 4) for value in (row[x + 2], row[x + 1], row[x]))
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    size = chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+    image = b"\x89PNG\r\n\x1a\n" + size + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b"")
+    Path(folder, f"{SCENE}-{name}.png").write_bytes(image)
+
+
+def put(*names, text=""):
+    """テスト用のファイルの作成"""
+    for name in names:
+        path = FILES / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
+def configure(roots=None, **rules):
+    """設定ファイルの作成"""
+    lines = [f"other_interval = 60\n[rules]\nroots = {json.dumps(roots or [TOP])}"]
+    lines += [f"{name} = {json.dumps(value)}" for name, value in rules.items()]
+    lines.append(f"[hotkey]\nmodifiers = 7\nkey = {KEY}\n")
+    (DATA / "settings.toml").write_text("\n".join(lines), encoding="utf-8")
+
+
+def saved():
+    """保存された設定"""
+    return tomllib.loads((DATA / "settings.toml").read_text(encoding="utf-8"))
+
+
+def scene_bar():
+    """BAR-1、BAR-3、BAR-7、FND-1〜FND-4、EXC-1：表示、照合、並び順、閉じる操作"""
+    put("設計/ＡＢＣ見積.txt", "設計/memo.txt", "サーバー/log.txt", "server-log.txt", "log.txt", "skip/log.txt", "a.bak")
+    for name, age in [("log.txt", 0), ("server-log.txt", 9), ("サーバー/log.txt", 5), ("設計/memo.txt", 1), ("設計/ＡＢＣ見積.txt", 2)]:
+        os.utime(FILES / name, (2e9 - age, 2e9 - age))
+    configure(folder_names=["skip"], extensions=["bak"])
+    app = App().ready()
+    assert not app.visible(), "BAR-1: 起動しただけで表示した"
+    app.show()
+    area, work = W.RECT(), W.RECT()
+    user.GetWindowRect(W.HWND(app.bar), C.byref(area))
+    user.SystemParametersInfoW(0x30, 0, C.byref(work), 0)
+    middle = (area.left + area.right) / 2, (area.top + area.bottom) / 2
+    assert abs(middle[0] - (work.left + work.right) / 2) < 3, "BAR-1: 左右の中央にない"
+    assert (work.bottom - work.top) * 0.2 < middle[1] < (work.bottom - work.top) / 2, "BAR-1: 中央より上にない"
+    shoot(app.bar, "empty")
+    app.finds("abc みつもり", [])
+    app.finds("ｓｋｉｐ", [])
+    app.finds("bak", [])
+    app.finds("設計 abc", ["設計\\ＡＢＣ見積.txt"])
+    app.finds("ABC 設計", ["設計\\ＡＢＣ見積.txt"])
+    app.finds("さーばー LOG", ["サーバー\\log.txt"])
+    app.finds("log", ["log.txt", "サーバー\\log.txt", "server-log.txt"])
+    app.finds("設計", ["設計", "設計\\memo.txt", "設計\\ＡＢＣ見積.txt"])
+    shoot(app.bar, "results")
+    app.key(VK_ESCAPE)
+    assert until(lambda: not app.visible()), "BAR-3: Esc で閉じない"
+    app.show()
+    assert read_text(app.edit) == "" and app.items() == [], "BAR-1: 前の入力が残っている"
+    user.PostMessageW(app.bar, WM_HOTKEY, 1, 0)
+    assert until(lambda: not app.visible()), "BAR-3: ショートカットキーで閉じない"
+    app.show()
+    user.PostMessageW(app.bar, 6, 0, 0)
+    assert until(lambda: not app.visible()), "BAR-3: ほかの窓へ移っても閉じない"
+    app.show()
+    user.PostMessageW(app.bar, WM_CLOSE, 0, 0)
+    assert until(lambda: not app.visible()), "BAR-3: Alt+F4 で閉じない"
+    App()
+    assert until(app.visible), "BAR-7: 2 つ目の起動で検索バーが開かない"
+
+
+def scene_open():
+    """BAR-4、BAR-8、FND-3：開く操作とその失敗、履歴、アプリ"""
+    script = 'CreateObject("Scripting.FileSystemObject").CreateTextFile(WScript.ScriptFullName & ".opened").Close'
+    put("rapiqmark-a.vbs", "rapiqmark-b.vbs", text=script)
+    os.utime(FILES / "rapiqmark-b.vbs", (1e9, 1e9))
+    configure()
+    app = App().ready()
+    app.show()
+    app.finds("rapiqmark", ["rapiqmark-a.vbs", "rapiqmark-b.vbs"])
+    app.key(VK_DOWN)
+    app.key(VK_RETURN)
+    assert until((FILES / "rapiqmark-b.vbs.opened").exists), "BAR-4: 選んだファイルを開かない"
+    assert not (FILES / "rapiqmark-a.vbs.opened").exists() and until(lambda: not app.visible())
+    assert until((DATA / "history.toml").exists), "FND-3: 履歴を保存していない"
+    app.show()
+    app.finds("rapiqmark", ["rapiqmark-b.vbs", "rapiqmark-a.vbs"])
+    app.type("メモ帳")
+    if until(lambda: "メモ帳" in list_items(app.list), 3):
+        assert list_items(app.list)[0] == "メモ帳", "FND-3: アプリが上に並ばない"
+        shoot(app.bar, "app")
+    else:
+        raise AssertionError(f"FND-1: アプリが見つからない：{app.items()}")
+    (FILES / "rapiqmark-a.vbs").unlink()
+    app.finds("rapiqmark-a", ["rapiqmark-a.vbs"])
+    app.key(VK_RETURN)
+    assert until(lambda: "「rapiqmark-a.vbs」を開けません" in TRAY.notice), "BAR-8: 開けないことを通知しない"
+
+
+def scene_copy():
+    """BAR-6：パスのコピー"""
+    put("rapiqmark-b.vbs")
+    configure()
+    app = App().ready()
+    app.show()
+    app.finds("rapiqmark", ["rapiqmark-b.vbs"])
+    app.key(ord("C"), WM_SYSKEYDOWN)
+    assert until(lambda: not app.visible())
+    assert until(lambda: user.OpenClipboard(None))
+    place = user.GetClipboardData(13)
+    copied = C.wstring_at(kernel.GlobalLock(place)) if place else ""
+    user.CloseClipboard()
+    assert copied == f"{TOP}\\rapiqmark-b.vbs", f"BAR-6: コピーした内容が違う：{copied}"
+
+
+def scene_exclude():
+    """EXC-2〜EXC-4：除外の追加と取り消し"""
+    put("work/log/a.txt", "log/b.txt", "log/c.txt", "d.txt")
+    configure()
+    app = App().ready()
+    app.show()
+    app.type("txt")
+    assert until(lambda: len(app.items()) == 4)
+    app.type("b.txt")
+    assert until(lambda: app.items() == [f"{TOP}\\log\\b.txt"])
+    app.key(ord("X"), WM_SYSKEYDOWN)
+    app.choose("2")
+    assert until(lambda: app.items() == []), "EXC-3: 除外が反映されない"
+    assert saved()["rules"]["folder_names"] == ["log"], "EXC-3: 除外を保存していない"
+    shoot(app.bar, "excluded")
+    restored = lambda: app.items() == [f"{TOP}\\log\\b.txt"]
+    app.control(ord("Z"), 0x1A)
+    assert until(restored), "EXC-4: 取り消せない"
+    assert read_text(app.edit) == "b.txt", "EXC-4: 検索の文字まで元に戻った"
+    assert saved()["rules"]["folder_names"] == [], "EXC-4: 取り消しを保存していない"
+    user.PostMessageW(app.list, WM_RBUTTONDOWN, 0, 5 << 16 | 20)
+    user.PostMessageW(app.list, WM_RBUTTONUP, 0, 5 << 16 | 20)
+    app.choose("1")
+    app.type("txt")
+    assert until(lambda: sorted(app.items()) == [f"{TOP}\\d.txt", f"{TOP}\\work\\log\\a.txt"]), "EXC-2: 右クリックで除外できない"
+
+
+def scene_settings():
+    """EXC-5、EXC-6、SET-1、SET-2、SET-4：設定画面"""
+    put("log/b.txt", "keep.txt")
+    configure(folder_names=["log"])
+    app = App().ready()
+    form = app.settings()
+    assert list_items(form.part(ROOTS)) == [TOP] and form.text(OTHER_INTERVAL) == "60"
+    assert until(lambda: "3 件" in form.text(STATUS)), f"SET-1: 状態が出ない：{form.text(STATUS)}"
+    assert form.text(HOTKEY).startswith("Ctrl + Alt + Shift + F")
+    time.sleep(0.5)
+    shoot(form.window, "form")
+    user.SendMessageW(form.part(EXCLUSIONS), LB_SETCURSEL, 0, None)
+    form.click(EXCLUSION_REMOVE)
+    form.click(SAVE)
+    assert form.text(MESSAGE) == "保存しました。" and saved()["rules"]["folder_names"] == []
+    app.show()
+    app.type("b.txt")
+    assert until(lambda: app.items() == [f"{TOP}\\log\\b.txt"]), "EXC-5: 更新が始まらない"
+    app.key(ord("X"), WM_SYSKEYDOWN)
+    app.choose("2")
+    assert until(lambda: "フォルダー名：log" in list_items(form.part(EXCLUSIONS))), "EXC-3: 開いている設定画面に出ない"
+    app.control(ord("Z"), 0x1A)
+    assert until(lambda: list_items(form.part(EXCLUSIONS)) == []), "EXC-4: 開いている設定画面に残る"
+    form.choose_kind(2)
+    form.write(TEXT, ".txt")
+    assert until(lambda: "2 件" in form.text(COUNT)), f"EXC-6: 減る件数が出ない：{form.text(COUNT)}"
+    form.click(EXCLUSION_ADD)
+    assert until(lambda: form.text(COUNT) == ""), "EXC-6: 追加した後も件数が残る"
+    form.write(OTHER_INTERVAL, "0")
+    form.click(SAVE)
+    assert "数字" in form.text(MESSAGE) and saved()["rules"]["extensions"] == [], "SET-4: 範囲外の間隔を保存した"
+    form.write(OTHER_INTERVAL, "30")
+    form.click(STARTUP)
+    form.click(SAVE)
+    assert saved()["other_interval"] == 30 and saved()["rules"]["extensions"] == ["txt"]
+    app.type("keep")
+    assert until(lambda: app.items() == []), "SET-2: 保存しても反映しない"
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN) as key:
+        assert winreg.QueryValueEx(key, NAME)[0] == f'"{EXE}"', "SET-1: 自動起動を登録していない"
+    form.click(STARTUP)
+    form.click(SAVE)
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN) as key:
+        assert NAME not in [winreg.EnumValue(key, at)[0] for at in range(winreg.QueryInfoKey(key)[1])]
+    form.close()
+    app.tray.act(WM_CONTEXTMENU)
+    app.choose("Q")
+    assert app.exited() and NIM_DELETE in app.tray.calls, "メニューから終了できない"
+
+
+def scene_failures():
+    """IDX-4、IDX-5：更新の失敗と、前回の索引での検索"""
+    put("stay.txt")
+    configure(roots=[TOP, "C:\\rapiq-none"])
+    app = App().ready()
+    form = app.settings()
+    assert until(lambda: "C:" in form.text(STATUS) and "更新に失敗" in form.text(STATUS)), "IDX-5: 失敗が出ない"
+    subprocess.run(["subst", DRIVE, "/d"], check=True)
+    form.click(UPDATE)
+    assert until(lambda: form.text(STATUS).count("更新に失敗") == 2), f"IDX-4: {form.text(STATUS)}"
+    shoot(form.window, "failed")
+    app.show()
+    app.finds("stay", ["stay.txt"])
+    app.tray.act(WM_CONTEXTMENU)
+    app.choose("Q")
+    assert app.exited()
+    again = App().ready()
+    again.show()
+    again.finds("stay", ["stay.txt"])
+
+
+def scene_hotkey():
+    """SET-3、INS-3：ほかのアプリが使っているキー"""
+    configure()
+    assert user.RegisterHotKey(None, 1, 7, KEY), C.get_last_error()
+    app = App()
+    assert until(lambda: "別のキーを選んでください" in TRAY.notice), "SET-3: 通知が出ない"
+    form = app.form()
+    TRAY.notice = ""
+    user.SendMessageW(form.part(HOTKEY), WM_SETFOCUS, 0, None)
+    user.SendMessageW(form.part(HOTKEY), WM_KILLFOCUS, 0, None)
+    assert TRAY.notice == "", "SET-3: 欄を離れただけで通知した"
+    user.UnregisterHotKey(None, 1)
+    app = App("--quit")
+    assert app.exited(), "--quit が終わらない"
+    assert not user.FindWindowExW(None, None, "rapiq-bar", NAME), "INS-3: --quit で終了しない"
+
+
+def isolate(own_clipboard):
+    """見えないデスクトップへの移動
+
+    クリップボードはウィンドウステーションごとに分かれるため、使う場面だけは専用のものを作る。
+    専用のウィンドウステーションでは、ショートカットキーを登録できない。
+    """
+    station = "WinSta0"
+    if own_clipboard:
+        handle = user.CreateWindowStationW(None, 0, 0x2000000, None)
+        assert handle and user.SetProcessWindowStation(handle), C.get_last_error()
+        name = C.create_unicode_buffer(128)
+        assert user.GetUserObjectInformationW(handle, 2, name, 256, None), C.get_last_error()
+        station = name.value
+    desktop = user.CreateDesktopW(NAME, None, None, 0, 0x10000000, None)
+    assert desktop and user.SetThreadDesktop(desktop), C.get_last_error()
+    return desktop, f"{station}\\{NAME}"
+
+
+def run_scene(name):
+    """1 つの場面の、隔離した実行"""
+    global SCENE, KEY, NAME, DATA, FILES, DRIVE, TOP, DESKTOP_HANDLE, DESKTOP, TRAY
+    SCENE, NAME = name, f"rapiq-test-{name}-{os.getpid()}"
+    work = Path(tempfile.mkdtemp(prefix="rapiq-e2e-"))
+    DATA, FILES = work / "data", work / "drive" / "files"
+    DATA.mkdir()
+    FILES.mkdir(parents=True)
+    DRIVE = f"{sys.argv[2]}:"
+    KEY = 0x7C + 90 - ord(sys.argv[2])
+    TOP = f"{DRIVE}\\files"
+    subprocess.run(["subst", DRIVE, str(work / "drive")], check=True)
+    os.environ |= {"RAPIQ_NAME": NAME, "RAPIQ_DATA_DIR": str(DATA)}
+    DESKTOP_HANDLE, DESKTOP = isolate(name == "copy")
+    job = kernel.CreateJobObjectW(None, None)
+    limits = C.create_string_buffer(144)
+    struct.pack_into("<I", limits, 16, 0x2000)
+    assert kernel.SetInformationJobObject(W.HANDLE(job), 9, limits, 144), C.get_last_error()
+    assert kernel.AssignProcessToJobObject(W.HANDLE(job), W.HANDLE(-1)), C.get_last_error()
+    TRAY = Tray()
+    try:
+        globals()[f"scene_{name}"]()
+    finally:
+        App("--quit").exited()
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_SET_VALUE) as key, contextlib.suppress(FileNotFoundError):
+            winreg.DeleteValue(key, NAME)
+        subprocess.run(["subst", DRIVE, "/d"], capture_output=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def main():
+    """すべての場面の並行した実行"""
+    scenes = [name.removeprefix("scene_") for name in globals() if name.startswith("scene_")]
+    scenes = [name for name in scenes if not sys.argv[1:] or name in sys.argv[1:]]
+    drives = kernel.GetLogicalDrives()
+    free = [chr(65 + at) for at in range(25, 3, -1) if not drives >> at & 1]
+    running = [
+        (name, subprocess.Popen([sys.executable, __file__, "--scene", letter, name], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace"))
+        for name, letter in zip(scenes, free, strict=False)
+    ]
+    failed = 0
+    for name, process in running:
+        output = process.communicate(timeout=60)[0]
+        failed += process.returncode != 0
+        print(f"{'NG' if process.returncode else 'OK'} {name}: {globals()[f'scene_{name}'].__doc__}")
+        if process.returncode:
+            print(output)
+    print(f"{len(running)} 場面のうち {failed} 場面が失敗")
+    return failed != 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--scene"]:
+        run_scene(sys.argv[3])
+    else:
+        sys.exit(main())

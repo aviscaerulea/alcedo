@@ -1,0 +1,53 @@
+# vim: set ft=yaml fenc=utf-8 ff=unix sw=2 ts=2 et :
+$schema: https://taskfile.dev/schema.json
+version: '3'
+
+tasks:
+  default:
+    desc: すべてのテストに通ったリリースビルドを作る
+    cmds:
+      - task: test-all
+
+  build:
+    desc: アプリケーションをビルドする（デバッグ情報を含む）
+    cmds:
+      - cargo build
+
+  release:
+    desc: リリースビルドを target/release に作る
+    cmds:
+      - cargo build --release
+
+  test-all:
+    desc: 単体テストと画面テストをすべて実行する
+    cmds:
+      - task: test
+      - task: test-ui
+
+  test:
+    desc: 単体テストを実行する
+    cmds:
+      - cargo test
+
+  test-ui:
+    desc: リリースビルドの画面を、見えないデスクトップでテストする（約 15 秒）
+    cmds:
+      - task: release
+      - uv run --no-project e2e/ui.py {{.CLI_ARGS}}
+
+  test-drives:
+    desc: 実物の NTFS ドライブで索引の更新をテストする（UAC の承認が 1 回要る）
+    cmds:
+      - cargo build --release --bins --example drives
+      - uv run --no-project e2e/drives.py {{.CLI_ARGS | default "."}}
+
+  install:
+    desc: リリースビルドを導入して起動する（UAC の承認が 1 回要る）
+    cmds:
+      - task: release
+      - uv run --no-project scripts/install.py install
+
+  uninstall:
+    desc: 導入したものを、設定と索引も含めてすべて取り外す（UAC の承認が 1 回要る）
+    cmds:
+      - uv run --no-project scripts/install.py uninstall
