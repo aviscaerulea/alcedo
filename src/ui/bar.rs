@@ -56,6 +56,8 @@ const RENAME_ID: i32 = 102;
 const LIMIT: usize = 200;
 const MOST_CHANGES: usize = 20;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
+/// キーを押し続けたときの、2 回目からのメッセージに付くビット。
+const REPEATED: isize = 1 << 30;
 
 const WIDTH: i32 = 760;
 const BAR_HEIGHT: i32 = 58;
@@ -746,8 +748,9 @@ impl Bar {
     /// 選択中のものを開く処理。
     ///
     /// 今の入力の結果がまだなら、届いてから開く。
+    /// 索引が変わった後の検索のやり直しは待たずに、表示中の選択をそのまま開く。
     fn open_selected(&self) {
-        if self.shown_number.get() != self.number.get() {
+        if self.shown_number.get() != self.number.get() && !self.keeps.get() {
             self.open_when_ready.set(true);
             return;
         }
@@ -1425,6 +1428,17 @@ fn is_down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(key.0 as i32) < 0 }
 }
 
+/// 押し続けたキーによる、開く操作と削除の繰り返しかの判定。
+///
+/// 1 件目の後に選ばれた別の結果まで操作しないように、繰り返しの分は実行しない。
+fn is_held_action(message: u32, key: u16, lparam: isize) -> bool {
+    let is_action = matches!(
+        (message, VIRTUAL_KEY(key)),
+        (WM_SYSKEYDOWN, VK_DELETE) | (WM_KEYDOWN, VK_RETURN)
+    );
+    is_action && lparam & REPEATED != 0
+}
+
 /// 下位 16 ビットの値。
 fn low(value: isize) -> u32 {
     value as u32 & 0xFFFF
@@ -1485,6 +1499,7 @@ unsafe extern "system" fn window_proc(
             if bar.is_visible() {
                 bar.undoable.replace(None);
                 bar.keeps.set(false);
+                bar.open_when_ready.set(false);
                 bar.search();
             }
         }
@@ -1587,13 +1602,13 @@ unsafe extern "system" fn edit_proc(
     const ESCAPE: usize = 0x1B;
     const CONTROL_ENTER: usize = 0x0A;
     const UNDO: usize = 0x1A;
-    const REPEATED: isize = 1 << 30;
     match message {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if lparam.0 & REPEATED == 0 {
                 bar.stays.set(false);
             }
-            let handled = bar.key(message, wparam.0 as u16);
+            let key = wparam.0 as u16;
+            let handled = is_held_action(message, key, lparam.0) || bar.key(message, key);
             bar.key_handled.set(handled);
             if handled {
                 return LRESULT(0);
@@ -1713,6 +1728,17 @@ mod tests {
         assert_eq!(kept_row(&before, Some(2), &list(&["a"])), 0);
         assert_eq!(kept_row(&before, None, &list(&["a", "b"])), 0);
         assert_eq!(kept_row(&[], None, &[]), 0);
+    }
+
+    #[test]
+    fn act_5_bar_4_a_held_key_acts_only_once() {
+        let (delete, enter, down) = (VK_DELETE.0, VK_RETURN.0, VK_DOWN.0);
+        assert!(is_held_action(WM_SYSKEYDOWN, delete, REPEATED | 1));
+        assert!(is_held_action(WM_KEYDOWN, enter, REPEATED | 1));
+        assert!(!is_held_action(WM_SYSKEYDOWN, delete, 1));
+        assert!(!is_held_action(WM_KEYDOWN, enter, 1));
+        assert!(!is_held_action(WM_KEYDOWN, down, REPEATED | 1));
+        assert!(!is_held_action(WM_KEYDOWN, delete, REPEATED | 1));
     }
 
     #[test]
