@@ -649,25 +649,34 @@ impl Engine {
     /// `rules` は更新を始めたときの指定で、途中で変わっていれば今の指定に合わせる。
     /// 検索を待たせないように、時間のかかる処理は状態を占有せずに行う。
     pub(crate) fn commit(&self, name: &str, index: Index, rules: &Rules) {
-        let known = self.lock().history.paths_in(name);
-        let opened = places(&index, &known);
         let index = Arc::new(index);
+        loop {
+            let (current, known) = {
+                let state = self.lock();
+                (state.settings.rules.clone(), state.history.paths_in(name))
+            };
+            let narrowed = if current == *rules {
+                index.clone()
+            } else {
+                Arc::new(narrow(&index, &Scope::new(&current), name))
+            };
+            let opened = places(&narrowed, &known);
 
-        let mut state = self.lock();
-        let State {
-            settings,
-            drives,
-            history,
-            ..
-        } = &mut *state;
-        let Some(drive) = drives.iter_mut().find(|d| d.name == name) else {
-            return;
-        };
-        if settings.rules != *rules {
-            drive.set_index(narrow(&index, &Scope::new(&settings.rules), name), history);
-            return;
+            let mut state = self.lock();
+            let State {
+                settings,
+                drives,
+                history,
+                ..
+            } = &mut *state;
+            let Some(drive) = drives.iter_mut().find(|d| d.name == name) else {
+                return;
+            };
+            if settings.rules == current {
+                drive.use_index(narrowed, &known, opened, history);
+                return;
+            }
         }
-        drive.use_index(index, &known, opened, history);
     }
 
     /// 更新している間にあった削除と改名の、更新した索引への反映。
