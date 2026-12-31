@@ -131,7 +131,7 @@ def remove(name):
     body, *others = programs(name)
     for program in [body, working(body), *others]:
         retry(lambda program=program: (folder / program).unlink(missing_ok=True))
-    if folder.exists():
+    if folder.exists() and not any(folder.iterdir()):
         with contextlib.suppress(PermissionError):
             folder.rmdir()
 
@@ -157,11 +157,31 @@ def quit_running(*others):
         subprocess.run([str(program), "--quit"], check=True, timeout=60)
 
 
-def tell_leftover():
-    """ほかのプログラムが使っていて消せなかった、空のフォルダーの表示"""
-    for name in (NAME, OLD_NAME):
-        folder = PROGRAM_FILES / name
-        if folder.exists() and not any(folder.iterdir()):
+def start(program):
+    """導入した本体の起動"""
+    subprocess.Popen([str(program)], cwd=Path.home())
+
+
+@contextlib.contextmanager
+def stopped(*others):
+    """動いている alcedo を終了させて行う処理。失敗した場合は、導入済みのものを起動し直す"""
+    quit_running(*others)
+    try:
+        yield
+    except BaseException:
+        for program in installed()[:1]:
+            start(program)
+        raise
+
+
+def tell_leftover(*names):
+    """取り除いた後に残ったフォルダーの表示"""
+    for folder in [PROGRAM_FILES / name for name in names]:
+        if not folder.exists():
+            continue
+        if others := sorted(path.name for path in folder.iterdir()):
+            print(f"{folder} に、alcedo が入れたもの以外があるため、残した：{'、'.join(others)}")
+        else:
             print(f"{folder} はほかのプログラムが使っているため、空のまま残した")
 
 
@@ -178,26 +198,26 @@ def install(source):
     if missing := [program for program in programs(NAME) if not (source / program).is_file()]:
         sys.exit(f"{source} に、導入するプログラムがない：{'、'.join(missing)}")
     is_new = not installed()
-    quit_running(source / f"{NAME}.exe")
-    elevate("place", f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}", str(source))
+    with stopped(source / f"{NAME}.exe"):
+        elevate("place", f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}", str(source))
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
         if forget_startup(key, OLD_NAME) or is_new:
             winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, f'"{FOLDER / "alcedo.exe"}"')
-    subprocess.Popen([str(FOLDER / "alcedo.exe")], cwd=Path.home())
-    tell_leftover()
+    start(FOLDER / "alcedo.exe")
+    tell_leftover(OLD_NAME)
     print(f"{FOLDER} に導入し、起動した")
 
 
 def uninstall():
     """取り外し"""
-    quit_running()
-    elevate("clear")
+    with stopped():
+        elevate("clear")
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
         for name in (NAME, OLD_NAME):
             forget_startup(key, name)
     if DATA.exists():
         shutil.rmtree(DATA)
-    tell_leftover()
+    tell_leftover(NAME, OLD_NAME)
     print("取り外した")
 
 

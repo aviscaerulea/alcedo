@@ -13,6 +13,8 @@
 # 引数: なし
 # ==================================================
 
+import contextlib
+import io
 import os
 import subprocess
 import sys
@@ -103,6 +105,35 @@ def fail_to_copy():
         target.shutil.copyfile = copy
 
 
+def refuse(_action, *_values):
+    """UAC の承認を断る、昇格の偽物"""
+    sys.exit("承認されなかった")
+
+
+def check_refused(title, act, *expected):
+    """承認を断ったときの、失敗の表示と、終了させた本体の起動し直しの検査"""
+    allowed, target.elevate = target.elevate, refuse
+    calls.clear()
+    try:
+        act()
+        sys.exit(f"NG {title}：承認を断っても続けた")
+    except SystemExit as stop:
+        if str(stop) != "承認されなかった":
+            raise
+    finally:
+        target.elevate = allowed
+    started = [name for name, action in calls if action == "起動"]
+    if started != list(expected) or (started and calls[-1][1] != "起動"):
+        sys.exit(f"NG {title}：起動し直し：期待 {expected}、実際 {calls}")
+
+
+def printed(act):
+    """処理が表示した文"""
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        act()
+    return out.getvalue()
+
+
 def startup():
     """自動起動に登録した名前"""
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, target.RUN) as key:
@@ -147,6 +178,9 @@ new = {"alcedo"}
 winreg.CreateKey(winreg.HKEY_CURRENT_USER, target.RUN).Close()
 try:
     check_elevation()
+    check_refused("INS-9：新しい導入の承認を断った", lambda: target.install(BUILT))
+    check("INS-9：新しい導入の承認を断った", set(), set(), set(), False)
+    calls.clear()
     target.install(BUILT)
     check("INS-1：新しい導入", new, new, new, False)
     if calls[0] != ("alcedo.exe", "--quit"):
@@ -198,6 +232,10 @@ try:
     check("INS-1、INS-7：更新", new, new, new, True)
     if SETTINGS.read_text(encoding="utf-8") != "利用者の設定":
         sys.exit("NG INS-7：更新で設定が変わった")
+    check_refused("INS-9：更新の承認を断った", lambda: target.install(BUILT), "alcedo.exe")
+    check("INS-9：更新の承認を断った", new, new, new, True)
+    check_refused("INS-9：取り外しの承認を断った", target.uninstall, "alcedo.exe")
+    check("INS-9：取り外しの承認を断った", new, new, new, True)
     target.uninstall()
     check("INS-2：設定も含めた取り外し", set(), set(), set(), False)
 
@@ -207,8 +245,26 @@ try:
     target.uninstall()
 
     put_rapiq(with_startup=True)
+    check_refused("INS-9：旧名からの入れ替えの承認を断った", lambda: target.install(BUILT), "rapiq.exe")
     target.uninstall()
     check("INS-2：旧名のままの取り外し", set(), set(), set(), False)
+
+    put_rapiq(with_startup=True)
+    memo = PROGRAMS / "rapiq" / "memo.txt"
+    memo.write_text("利用者のメモ", encoding="utf-8")
+    text = printed(lambda: target.install(BUILT))
+    check("INS-10：旧名のフォルダーにほかのファイルがある入れ替え", {"alcedo", "rapiq"}, new, new, True)
+    if [path.name for path in memo.parent.iterdir()] != ["memo.txt"] or "memo.txt" not in text:
+        sys.exit(f"NG INS-10：残したものの表示：{text}")
+    if "alcedo.exe" in text:
+        sys.exit(f"NG INS-10：導入したものを、残したものとして表示した：{text}")
+    (PROGRAMS / "alcedo" / "plugins").mkdir()
+    text = printed(target.uninstall)
+    check("INS-10：ほかのファイルがある取り外し", {"alcedo", "rapiq"}, set(), set(), False)
+    if "plugins" not in text or "memo.txt" not in text or "空のまま" in text:
+        sys.exit(f"NG INS-10：残したものの表示：{text}")
+    target.shutil.rmtree(PROGRAMS)
+    PROGRAMS.mkdir()
 
     put_rapiq(with_startup=True)
     held = start(HOLD, cwd=PROGRAMS / "rapiq", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
