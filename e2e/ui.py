@@ -769,10 +769,15 @@ def isolate(own_clipboard):
 
 
 def clean(drive, name, work):
-    """場面が残した、自動起動の登録、ドライブの割り当て、一時フォルダーの削除"""
+    """場面が残した、自動起動の登録、ドライブの割り当て、一時フォルダーの削除
+
+    ドライブ文字が `work` 以外に割り当てられていれば、ほかのプログラムのものなので解除しない。
+    """
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_SET_VALUE) as key, contextlib.suppress(FileNotFoundError):
         winreg.DeleteValue(key, name)
-    subprocess.run(["subst", drive, "/d"], capture_output=True)
+    with contextlib.suppress(OSError):
+        if os.path.samefile(f"{drive}\\", Path(work) / "drive"):
+            subprocess.run(["subst", drive, "/d"], capture_output=True)
     shutil.rmtree(work, ignore_errors=True)
 
 
@@ -780,6 +785,7 @@ def run_scene(letter, name, own_name, folder):
     """1 つの場面の、隔離した実行
 
     `own_name` は alcedo を見分ける名前、`folder` は作業用の空のフォルダーとする。
+    途中で落ちても残らないように、ドライブの割り当てとフォルダーは、呼び出し元の `main` が片付ける。
     """
     global SCENE, KEY, NAME, DATA, FILES, DRIVE, TOP, DESKTOP_HANDLE, DESKTOP, TRAY
     SCENE, NAME = name, own_name
@@ -803,7 +809,6 @@ def run_scene(letter, name, own_name, folder):
         globals()[f"scene_{name}"]()
     finally:
         App("--quit").exited()
-        clean(DRIVE, NAME, work)
 
 
 def main():
@@ -827,10 +832,9 @@ def main():
         try:
             output = process.communicate(timeout=60)[0]
         except subprocess.TimeoutExpired:
-            # 止めた場面は自分の後始末をしないため、代わりに行う。
             process.kill()
             output = f"{process.communicate()[0]}60 秒を過ぎても終わらないため、止めた"
-            clean(drive, own_name, work)
+        clean(drive, own_name, work)
         failed += process.returncode != 0
         print(f"{'NG' if process.returncode else 'OK'} {name}: {globals()[f'scene_{name}'].__doc__}")
         if process.returncode:
