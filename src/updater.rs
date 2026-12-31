@@ -420,8 +420,9 @@ impl Listing {
 
 /// 更新の成功の記録。
 ///
-/// `drive` は更新を始めたときの状態とし、`index` が `None` のとき、今の索引を保つ。
-/// 保った索引が更新の途中で差し替わっていた場合は、全件の読み直しの予約を残す。
+/// `drive` は更新を始めたときの状態とし、`index` が `None` のとき、そのときの索引のままとする。
+/// `None` でも、更新の途中で差し替わった索引は始めたときのものに戻し、途中の削除と改名を反映し直す。
+/// `None` で、途中に新しい更新の依頼が入っていた場合は、全件の読み直しの予約を残す。
 fn succeed(
     engine: &Engine,
     rules: &Rules,
@@ -432,28 +433,26 @@ fn succeed(
 ) {
     let name = &drive.name;
     let is_new = index.is_some();
-    if let Some(index) = index {
-        engine.commit(name, index, rules);
-        engine.catch_up(name);
-    }
-    let saved = {
-        let mut state = engine.lock();
-        let current = state.settings.rules == *rules;
-        let widened = widens(rules, &state.settings.rules);
-        let Some(after) = state.drives.iter_mut().find(|d| d.name == *name) else {
-            return;
-        };
+    let index = index.map_or_else(|| drive.index.clone(), Arc::new);
+    engine.commit(name, index, rules, |after, current| {
         after.position = position;
         after.mark_read();
         after.updated = now();
         after.error = None;
-        if current && (is_new || Arc::ptr_eq(&after.index, &drive.index)) {
+        if current == rules && (is_new || !after.due) {
             after.wants_full = false;
-        } else if widened {
+        } else if widens(rules, current) {
             after.wants_full = true;
             after.due = true;
         }
-        (save && current).then(|| after.clone())
+    });
+    engine.catch_up(name);
+    let saved = {
+        let state = engine.lock();
+        let is_current = save && state.settings.rules == *rules;
+        let mut drives = state.drives.iter();
+        let after = drives.find(|d| is_current && d.name == *name && !d.wants_full);
+        after.cloned()
     };
     if let Some(drive) = saved
         && let Err(error) = engine.save_drive(rules, &drive)
@@ -530,7 +529,7 @@ pub(crate) mod tests {
         let scope = Scope::new(&settings.rules);
         let top = work.join("files");
         let index = crate::walk::read_folders(top, "X:", &scope, || false).unwrap();
-        engine.commit("X:", index, &settings.rules);
+        engine.commit("X:", index, &settings.rules, |_, _| ());
         engine
     }
 
@@ -787,6 +786,83 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn act_7_a_notice_before_an_update_that_changes_nothing_is_dropped() {
+        let mut rig = Rig::new("notice-same", &[""]);
+        rig.put("a-1.txt");
+        rig.update();
+        let removed = Change::Removed(format!("{}\\a-1.txt", rig.drive));
+        let noticed = Instant::now();
+        rig.put("b-1.txt");
+        fs::remove_file(rig.work.join("files/b-1.txt")).unwrap();
+        rig.engine.lock().drives[0].due = true;
+        let batch = wait_for_due(&rig.engine, false);
+        rig.engine.change(&removed, noticed);
+        assert!(rig.found("txt").is_empty());
+        let drive = &batch.drives[0];
+        update_other(&rig.engine, &batch.rules, drive, &mut rig.listings);
+        assert_eq!(rig.found("txt"), ["a-1.txt"]);
+    }
+
+    #[test]
+    fn ins_3_a_removal_during_a_full_read_ends_the_reservation() {
+        let work = std::env::temp_dir().join(format!("alcedo-reserved-{}", std::process::id()));
+        let engine = sample(&work, &["a.txt", "b.txt"]);
+        let started = {
+            let drive = &mut engine.lock().drives[0];
+            (drive.wants_full, drive.due) = (true, false);
+            drive.clone()
+        };
+        let rules = engine.settings().rules;
+        engine.change(&Change::Removed("X:\\a.txt".into()), Instant::now());
+        let position = Position::default();
+        succeed(&engine, &rules, &started, None, position, false);
+        let wants_full = engine.lock().drives[0].wants_full;
+        let found = engine.search("txt", 10).len();
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!((wants_full, found), (false, 1));
+    }
+
+    #[test]
+    fn exc_4_an_undo_right_after_the_new_index_keeps_its_own_state() {
+        let work = std::env::temp_dir().join(format!("alcedo-undone-{}", std::process::id()));
+        let position = |next| Position { journal: 1, next };
+        for fixed in [true, false] {
+            let engine = sample(&work, &["a.txt", "b.bak"]);
+            let rules = engine.settings().rules;
+            let started = {
+                let drive = &mut engine.lock().drives[0];
+                (drive.fixed, drive.position, drive.due) = (fixed, position(10), false);
+                drive.clone()
+            };
+            engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
+            let excluded = {
+                let drive = &mut engine.lock().drives[0];
+                // 索引を差し替えてから更新が終わるまでの間を延ばす。
+                let missing = Change::Removed("X:\\none".into());
+                drive.edits = vec![(missing, Instant::now()); 20_000];
+                drive.index.clone()
+            };
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while Arc::ptr_eq(&engine.lock().drives[0].index, &excluded) {
+                        std::thread::yield_now();
+                    }
+                    assert!(engine.undo_exclusion().unwrap());
+                });
+                let index = Some((*started.index).clone());
+                succeed(&engine, &rules, &started, index, position(20), false);
+            });
+            let drive = engine.lock().drives[0].clone();
+            assert!(drive.due);
+            assert_eq!(drive.wants_full, !fixed);
+            if fixed {
+                assert_eq!(drive.position, position(10));
+            }
+        }
+        fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
     fn exc_4_rereads_when_an_update_started_before_the_undo() {
         let folder = std::env::temp_dir().join(format!("alcedo-updater-{}", std::process::id()));
         let engine = Engine::open(&folder).unwrap();
@@ -861,7 +937,7 @@ pub(crate) mod tests {
             };
             settings.save(&data.join("settings.toml")).unwrap();
             let engine = Arc::new(Engine::open(&data).unwrap());
-            engine.commit(&place.drive, place.index.clone(), &place.rules);
+            engine.commit(&place.drive, place.index.clone(), &place.rules, |_, _| ());
             {
                 let drive = &mut engine.lock().drives[0];
                 (drive.position, drive.updated) = (place.position, 1);

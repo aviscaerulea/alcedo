@@ -607,8 +607,10 @@ impl Engine {
             let State {
                 drives, history, ..
             } = &mut *state;
-            if Arc::ptr_eq(&drives[place].index, &before) {
-                drives[place].use_index(index, &known, opened, history);
+            let drive = &mut drives[place];
+            let is_read = drive.read.is_some_and(|read| at < read);
+            if !is_read && Arc::ptr_eq(&drive.index, &before) {
+                drive.use_index(index, &known, opened, history);
                 return;
             }
         }
@@ -665,13 +667,34 @@ impl Engine {
     /// 更新した索引の取り込み。
     ///
     /// `rules` は更新を始めたときの指定で、途中で変わっていれば今の指定に合わせる。
+    /// `record` は、索引に合わせたドライブの状態の書き換えとし、今の指定を渡す。
+    /// 間に除外の取り消しが入ると索引と状態が食い違うため、索引の差し替えと同じ占有の中で呼ぶ。
     /// 検索を待たせないように、時間のかかる処理は状態を占有せずに行う。
-    pub(crate) fn commit(&self, name: &str, index: Index, rules: &Rules) {
-        let index = Arc::new(index);
+    pub(crate) fn commit(
+        &self,
+        name: &str,
+        index: impl Into<Arc<Index>>,
+        rules: &Rules,
+        record: impl FnOnce(&mut Drive, &Rules),
+    ) {
+        let index = index.into();
         loop {
             let (current, known) = {
-                let state = self.lock();
-                (state.settings.rules.clone(), state.history.paths_in(name))
+                let mut state = self.lock();
+                let State {
+                    settings,
+                    drives,
+                    history,
+                    ..
+                } = &mut *state;
+                let Some(drive) = drives.iter_mut().find(|d| d.name == name) else {
+                    return;
+                };
+                if Arc::ptr_eq(&drive.index, &index) {
+                    record(drive, &settings.rules);
+                    return;
+                }
+                (settings.rules.clone(), history.paths_in(name))
             };
             let narrowed = if current == *rules {
                 index.clone()
@@ -692,7 +715,7 @@ impl Engine {
             };
             if settings.rules == current {
                 drive.use_index(narrowed, &known, opened, history);
-                drive.mark_read();
+                record(drive, &current);
                 return;
             }
         }
@@ -948,7 +971,7 @@ mod tests {
                 name,
             });
         }
-        engine.commit("D:", b.finish(), &rules);
+        engine.commit("D:", b.finish(), &rules, |_, _| ());
         engine.set_apps(vec![App {
             name: "Report Viewer".into(),
             id: "viewer".into(),
@@ -1126,7 +1149,7 @@ mod tests {
         let rules = engine.settings().rules;
         let index = (*engine.lock().drives[0].index).clone();
         engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
-        engine.commit("D:", index, &rules);
+        engine.commit("D:", index, &rules, |_, _| ());
         assert!(names(&engine, "bak").is_empty());
         assert!(engine.undo_exclusion().unwrap());
         assert!(engine.lock().drives[0].wants_full);
@@ -1146,7 +1169,7 @@ mod tests {
         let rules = engine.settings().rules;
         let index = (*engine.lock().drives[0].index).clone();
         engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
-        engine.commit("D:", index, &rules);
+        engine.commit("D:", index, &rules, |_, _| ());
         engine.lock().drives[0].position.next = 20;
         assert!(engine.undo_exclusion().unwrap());
         assert_eq!(names(&engine, "bak").len(), 3);
@@ -1165,7 +1188,7 @@ mod tests {
         settings.rules.extensions.push("bak".into());
         engine.apply(settings).unwrap();
         assert!(names(&engine, "bak").is_empty());
-        engine.commit("D:", read_before, &rules);
+        engine.commit("D:", read_before, &rules, |_, _| ());
         assert!(names(&engine, "bak").is_empty());
         assert_eq!(names(&engine, "old report"), ["old-report.txt"]);
     }
@@ -1248,7 +1271,7 @@ mod tests {
         let expected = ["report-final.txt"];
         assert_eq!(names(&engine, "report final"), expected);
         assert_eq!(names(&engine, "bak"), ["c.bak"]);
-        engine.commit("D:", read_before, &rules);
+        engine.commit("D:", read_before, &rules, |_, _| ());
         engine.catch_up("D:");
         assert_eq!(names(&engine, "report final"), expected);
         assert_eq!(names(&engine, "bak"), ["c.bak"]);
