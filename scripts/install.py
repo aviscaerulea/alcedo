@@ -61,14 +61,15 @@ def elevate(action, *values):
     """管理者権限のプロセスでの、処理の実行と待機
 
     Windows PowerShell は、PowerShell 7 から PSModulePath を引き継ぐと別の版の部品を読んで失敗しうるため、除いて渡す。
+    パスは引用符を含みうるため、コマンドの文字列に埋め込まず、環境変数で渡す。
     """
     with tempfile.TemporaryDirectory(prefix="alcedo-") as folder:
         report = Path(folder) / "error.txt"
         report.touch()
         words = [str(Path(__file__).resolve()), action, str(report), *values]
-        inner = subprocess.list2cmdline(words).replace("'", "''")
-        command = f"exit (Start-Process '{sys.executable}' -ArgumentList '{inner}' -Verb RunAs -WindowStyle Hidden -Wait -PassThru).ExitCode"
+        command = "exit (Start-Process $env:ALCEDO_ELEVATE_PROGRAM -ArgumentList $env:ALCEDO_ELEVATE_ARGUMENTS -Verb RunAs -WindowStyle Hidden -Wait -PassThru).ExitCode"
         environment = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
+        environment |= {"ALCEDO_ELEVATE_PROGRAM": sys.executable, "ALCEDO_ELEVATE_ARGUMENTS": subprocess.list2cmdline(words)}
         code = subprocess.run(["powershell", "-NoProfile", "-Command", command], env=environment, check=False).returncode
         if code:
             sys.exit(report.read_text(encoding="utf-8") or "管理者としての実行が承認されなかった")

@@ -8,6 +8,7 @@
 # 導入、更新、取り外しの確認
 # scripts/install.py を、一時フォルダーと一時的なレジストリキーに向けて実行する。
 # UAC の昇格、タスク スケジューラ、プログラムの起動と終了は偽物に替え、呼び出しだけを記録する。
+# 昇格のコマンドだけは、昇格の指定を外して実物の PowerShell で確かめる。
 #
 # 引数: なし
 # ==================================================
@@ -33,6 +34,8 @@ HOLD = [sys.executable, "-c", "input(1)"]
 tasks = set()
 calls = []
 start = subprocess.Popen
+run = subprocess.run
+elevate = target.elevate
 
 
 def fake_run(command, **_options):
@@ -44,6 +47,30 @@ def fake_run(command, **_options):
     if command[1] == "/delete":
         tasks.discard(command[3])
     return subprocess.CompletedProcess(command, int(command[1] == "/query" and not known), "", "")
+
+
+def run_unelevated(command, **options):
+    """昇格の指定を外した、PowerShell の実行"""
+    script = command[3].replace("-Verb RunAs ", "")
+    if script == command[3]:
+        sys.exit("NG INS-1：昇格の指定を外せないため、実行しない")
+    return run([*command[:3], script], **options)
+
+
+def check_elevation():
+    """引用符を含むパスの、管理者としての実行への受け渡しの検査"""
+    program = root / "O'Brien’s" / "ok.cmd"
+    program.parent.mkdir()
+    program.write_text("@exit 0\n", encoding="ascii")
+    python = sys.executable
+    subprocess.run, subprocess.Popen, sys.executable = run_unelevated, start, str(program)
+    try:
+        elevate("place", str(program.parent))
+    except SystemExit as stop:
+        sys.exit(f"NG INS-1：引用符を含むパスで実行できない：{stop}")
+    finally:
+        subprocess.run, subprocess.Popen, sys.executable = fake_run, fake_start, python
+    print("OK INS-1：引用符を含むパスでの実行")
 
 
 def fake_start(command, **_options):
@@ -94,6 +121,7 @@ put("alcedo", BUILT)
 new = {"alcedo"}
 winreg.CreateKey(winreg.HKEY_CURRENT_USER, target.RUN).Close()
 try:
+    check_elevation()
     target.install(BUILT)
     check("INS-1：新しい導入", new, new, new, False)
     target.uninstall()
