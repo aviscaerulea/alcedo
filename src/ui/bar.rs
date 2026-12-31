@@ -6,10 +6,10 @@ use crate::ui::shell::{self, IconKey, SystemMenu};
 use crate::ui::theme::{Theme, buffered, font};
 use crate::ui::tray::{self, Tray};
 use crate::ui::{Target, settings, take, wide};
-use rapiq::engine::{Change, Engine, Exclusion, Found};
-use rapiq::notices::{self, Notices};
-use rapiq::scope::extension;
-use rapiq::settings::Hotkey;
+use alcedo::engine::{Change, Engine, Exclusion, Found};
+use alcedo::notices::{self, Notices};
+use alcedo::scope::extension;
+use alcedo::settings::Hotkey;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,11 +26,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
 /// 検索バーのウィンドウクラスの名前。
-pub const CLASS: PCWSTR = w!("rapiq-bar");
+pub const CLASS: PCWSTR = w!("alcedo-bar");
 
-/// 起動済みの rapiq に検索バーを開かせるメッセージ。
+/// 起動済みの alcedo に検索バーを開かせるメッセージ。
 pub const WM_OPEN: u32 = WM_APP + 1;
-/// 起動済みの rapiq を終了させるメッセージ。
+/// 起動済みの alcedo を終了させるメッセージ。
 pub const WM_QUIT_APP: u32 = WM_APP + 2;
 /// 索引かアプリの一覧の更新が終わったことを知らせるメッセージ。
 pub const WM_UPDATED: u32 = WM_APP + 3;
@@ -128,7 +128,7 @@ pub struct Bar {
 impl Bar {
     /// 隠した検索バーの作成。
     ///
-    /// `name` は、並べて動かす rapiq どうしを見分ける名前とする。
+    /// `name` は、並べて動かす alcedo どうしを見分ける名前とする。
     pub fn create(engine: Arc<Engine>, name: &str) -> Result<&'static Bar> {
         // SAFETY: このスレッドのウィンドウだけを作り、状態は終了まで解放しない。
         unsafe {
@@ -313,7 +313,7 @@ impl Bar {
         &self.engine
     }
 
-    /// 並べて動かす rapiq どうしを見分ける名前。
+    /// 並べて動かす alcedo どうしを見分ける名前。
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -1050,11 +1050,11 @@ impl Bar {
         // SAFETY: 作ったメニューはここで破棄し、ほかは自分のウィンドウと定数だけを渡す。
         let chosen = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
-            let version = wide(concat!("rapiq v", env!("CARGO_PKG_VERSION"), "(&V)"));
+            let version = wide(concat!("alcedo v", env!("CARGO_PKG_VERSION"), "(&V)"));
             let _ = AppendMenuW(menu, MF_STRING, MENU_VERSION, PCWSTR(version.as_ptr()));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("設定(&S)"));
-            let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("rapiq を終了(&Q)"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("alcedo を終了(&Q)"));
             let mut at = POINT::default();
             let _ = GetCursorPos(&mut at);
             let _ = SetForegroundWindow(self.window);

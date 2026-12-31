@@ -231,7 +231,7 @@ mod tests {
             updated: 5,
         };
 
-        let path = std::env::temp_dir().join(format!("rapiq-store-{}.bin", std::process::id()));
+        let path = std::env::temp_dir().join(format!("alcedo-store-{}.bin", std::process::id()));
         save(&path, &rules, &saved.index, saved.position, saved.updated).unwrap();
         assert_eq!(load(&path, &rules), Some(saved));
         assert_eq!(

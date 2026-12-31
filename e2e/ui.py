@@ -5,8 +5,8 @@
 # ///
 #
 # ==================================================
-# rapiq の画面テスト
-# リリースビルドの rapiq.exe を、見えないデスクトップで動かして確かめる。
+# alcedo の画面テスト
+# リリースビルドの alcedo.exe を、見えないデスクトップで動かして確かめる。
 # 利用者の画面、キー操作、クリップボード、設定には触れない。場面ごとに別のプロセスで並行して実行する。
 # 検査の番号は spec.md の要件に対応する。
 #
@@ -14,7 +14,7 @@
 #   sys.argv[1:]: 実行する場面の名前（省略時はすべて）
 #
 # 環境変数:
-#   RAPIQ_SHOTS: 画面の画像を置くフォルダー（省略時は撮らない）
+#   ALCEDO_SHOTS: 画面の画像を置くフォルダー（省略時は撮らない）
 # ==================================================
 
 import contextlib
@@ -34,7 +34,7 @@ import winreg
 import zlib
 from pathlib import Path
 
-EXE = Path(__file__).parent.parent / "target" / "release" / "rapiq.exe"
+EXE = Path(__file__).parent.parent / "target" / "release" / "alcedo.exe"
 
 WM_CLOSE, WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH = 0x10, 0x0C, 0x0D, 0x0E
 WM_KEYDOWN, WM_CHAR, WM_SYSKEYDOWN, WM_COMMAND, WM_HOTKEY = 0x100, 0x102, 0x104, 0x111, 0x312
@@ -198,7 +198,7 @@ class Tray:
 
 
 class App:
-    """見えないデスクトップで動かす rapiq"""
+    """見えないデスクトップで動かす alcedo"""
 
     def __init__(self, option=""):
         self.tray = TRAY
@@ -211,8 +211,8 @@ class App:
 
     def ready(self, count=1):
         """最初の索引ができるまでの待機"""
-        assert until(lambda: user.FindWindowExW(None, None, "rapiq-bar", NAME)), "検索バーのウィンドウがない"
-        self.bar = user.FindWindowExW(None, None, "rapiq-bar", NAME)
+        assert until(lambda: user.FindWindowExW(None, None, "alcedo-bar", NAME)), "検索バーのウィンドウがない"
+        self.bar = user.FindWindowExW(None, None, "alcedo-bar", NAME)
         assert until(lambda: user.GetDlgItem(self.bar, 101)), "検索バーの部品がない"
         self.edit, self.list = user.GetDlgItem(self.bar, 100), user.GetDlgItem(self.bar, 101)
         assert until(lambda: any(DATA.glob("index-*.bin"))) or not count, "索引を保存していない"
@@ -280,8 +280,8 @@ class App:
 
     def form(self):
         """設定画面が現れるまでの待機"""
-        assert until(lambda: user.FindWindowExW(None, None, "rapiq-settings", None)), "設定画面が現れない"
-        form = Form(user.FindWindowExW(None, None, "rapiq-settings", None))
+        assert until(lambda: user.FindWindowExW(None, None, "alcedo-settings", None)), "設定画面が現れない"
+        form = Form(user.FindWindowExW(None, None, "alcedo-settings", None))
         assert until(lambda: form.text(HOTKEY)), "設定画面の中身が出ない"
         return form
 
@@ -325,7 +325,7 @@ class Form:
 
 def shoot(window, name):
     """画面の画像の保存"""
-    if not (folder := os.environ.get("RAPIQ_SHOTS")):
+    if not (folder := os.environ.get("ALCEDO_SHOTS")):
         return
     area = W.RECT()
     user.GetWindowRect(W.HWND(window), C.byref(area))
@@ -414,45 +414,45 @@ def scene_bar():
 def scene_open():
     """BAR-4、BAR-8、FND-3：開く操作とその失敗、履歴、アプリ"""
     script = 'CreateObject("Scripting.FileSystemObject").CreateTextFile(WScript.ScriptFullName & ".opened").Close'
-    put("rapiqmark-a.vbs", "rapiqmark-b.vbs", text=script)
-    os.utime(FILES / "rapiqmark-b.vbs", (1e9, 1e9))
+    put("alcedomark-a.vbs", "alcedomark-b.vbs", text=script)
+    os.utime(FILES / "alcedomark-b.vbs", (1e9, 1e9))
     configure()
     app = App().ready()
     app.show()
-    app.finds("rapiqmark", ["rapiqmark-a.vbs", "rapiqmark-b.vbs"])
+    app.finds("alcedomark", ["alcedomark-a.vbs", "alcedomark-b.vbs"])
     app.key(VK_DOWN)
     app.key(VK_RETURN)
-    assert until((FILES / "rapiqmark-b.vbs.opened").exists), "BAR-4: 選んだファイルを開かない"
-    assert not (FILES / "rapiqmark-a.vbs.opened").exists() and until(lambda: not app.visible())
+    assert until((FILES / "alcedomark-b.vbs.opened").exists), "BAR-4: 選んだファイルを開かない"
+    assert not (FILES / "alcedomark-a.vbs.opened").exists() and until(lambda: not app.visible())
     assert until((DATA / "history.toml").exists), "FND-3: 履歴を保存していない"
     app.show()
-    app.finds("rapiqmark", ["rapiqmark-b.vbs", "rapiqmark-a.vbs"])
+    app.finds("alcedomark", ["alcedomark-b.vbs", "alcedomark-a.vbs"])
     app.type("メモ帳")
     if until(lambda: "メモ帳" in list_items(app.list), 3):
         assert list_items(app.list)[0] == "メモ帳", "FND-3: アプリが上に並ばない"
         shoot(app.bar, "app")
     else:
         raise AssertionError(f"FND-1: アプリが見つからない：{app.items()}")
-    (FILES / "rapiqmark-a.vbs").unlink()
-    app.finds("rapiqmark-a", ["rapiqmark-a.vbs"])
+    (FILES / "alcedomark-a.vbs").unlink()
+    app.finds("alcedomark-a", ["alcedomark-a.vbs"])
     app.key(VK_RETURN)
-    assert until(lambda: "「rapiqmark-a.vbs」を開けません" in TRAY.notice), "BAR-8: 開けないことを通知しない"
+    assert until(lambda: "「alcedomark-a.vbs」を開けません" in TRAY.notice), "BAR-8: 開けないことを通知しない"
 
 
 def scene_copy():
     """BAR-6：パスのコピー"""
-    put("rapiqmark-b.vbs")
+    put("alcedomark-b.vbs")
     configure()
     app = App().ready()
     app.show()
-    app.finds("rapiqmark", ["rapiqmark-b.vbs"])
+    app.finds("alcedomark", ["alcedomark-b.vbs"])
     app.key(ord("C"), WM_SYSKEYDOWN)
     assert until(lambda: not app.visible())
     assert until(lambda: user.OpenClipboard(None))
     place = user.GetClipboardData(13)
     copied = C.wstring_at(kernel.GlobalLock(place)) if place else ""
     user.CloseClipboard()
-    assert copied == f"{TOP}\\rapiqmark-b.vbs", f"BAR-6: コピーした内容が違う：{copied}"
+    assert copied == f"{TOP}\\alcedomark-b.vbs", f"BAR-6: コピーした内容が違う：{copied}"
 
 
 def scene_exclude():
@@ -551,7 +551,7 @@ def scene_settings():
     top = C.create_unicode_buffer(100)
     user.GetMenuStringW(W.HMENU(user.SendMessageW(popup(), 0x1E1, 0, None)), 0, top, 100, 0x400)
     version = tomllib.loads((EXE.parents[2] / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-    assert top.value == f"rapiq v{version}(&V)", f"SET-6: 最上段にバージョンがない：{top.value}"
+    assert top.value == f"alcedo v{version}(&V)", f"SET-6: 最上段にバージョンがない：{top.value}"
     app.choose("Q")
     assert app.exited() and NIM_DELETE in app.tray.calls, "メニューから終了できない"
 
@@ -559,7 +559,7 @@ def scene_settings():
 def scene_failures():
     """IDX-4、IDX-5：更新の失敗と、前回の索引での検索"""
     put("stay.txt")
-    configure(roots=[TOP, "C:\\rapiq-none"])
+    configure(roots=[TOP, "C:\\alcedo-none"])
     app = App().ready()
     form = app.settings()
     assert until(lambda: "C:" in form.text(STATUS) and "更新に失敗" in form.text(STATUS)), "IDX-5: 失敗が出ない"
@@ -591,7 +591,7 @@ def scene_hotkey():
     user.UnregisterHotKey(None, 1)
     app = App("--quit")
     assert app.exited(), "--quit が終わらない"
-    assert not user.FindWindowExW(None, None, "rapiq-bar", NAME), "INS-3: --quit で終了しない"
+    assert not user.FindWindowExW(None, None, "alcedo-bar", NAME), "INS-3: --quit で終了しない"
 
 
 def isolate(own_clipboard):
@@ -615,8 +615,8 @@ def isolate(own_clipboard):
 def run_scene(name):
     """1 つの場面の、隔離した実行"""
     global SCENE, KEY, NAME, DATA, FILES, DRIVE, TOP, DESKTOP_HANDLE, DESKTOP, TRAY
-    SCENE, NAME = name, f"rapiq-test-{name}-{os.getpid()}"
-    work = Path(tempfile.mkdtemp(prefix="rapiq-e2e-"))
+    SCENE, NAME = name, f"alcedo-test-{name}-{os.getpid()}"
+    work = Path(tempfile.mkdtemp(prefix="alcedo-e2e-"))
     DATA, FILES = work / "data", work / "drive" / "files"
     DATA.mkdir()
     FILES.mkdir(parents=True)
@@ -624,7 +624,7 @@ def run_scene(name):
     KEY = 0x7C + 90 - ord(sys.argv[2])
     TOP = f"{DRIVE}\\files"
     subprocess.run(["subst", DRIVE, str(work / "drive")], check=True)
-    os.environ |= {"RAPIQ_NAME": NAME, "RAPIQ_DATA_DIR": str(DATA)}
+    os.environ |= {"ALCEDO_NAME": NAME, "ALCEDO_DATA_DIR": str(DATA)}
     DESKTOP_HANDLE, DESKTOP = isolate(name == "copy")
     job = kernel.CreateJobObjectW(None, None)
     limits = C.create_string_buffer(144)

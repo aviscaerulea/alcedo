@@ -10,7 +10,7 @@
 !/Taskfile.yml
 !/build.rs
 !/constitution.md
-!/rapiq.manifest
+!/alcedo.manifest
 !/spec.md
 
 # 管理対象ディレクトリ

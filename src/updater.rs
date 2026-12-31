@@ -340,7 +340,7 @@ pub(crate) mod tests {
     impl Rig {
         fn new(test: &str, places: &[&str]) -> Self {
             let work =
-                std::env::temp_dir().join(format!("rapiq-rig-{test}-{}", std::process::id()));
+                std::env::temp_dir().join(format!("alcedo-rig-{test}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&work);
             let files = work.join("files");
             fs::create_dir_all(&files).unwrap();
@@ -485,7 +485,7 @@ pub(crate) mod tests {
 
     #[test]
     fn exc_4_rereads_when_an_update_started_before_the_undo() {
-        let folder = std::env::temp_dir().join(format!("rapiq-updater-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("alcedo-updater-{}", std::process::id()));
         let engine = Engine::open(&folder).unwrap();
         engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
         let rules = engine.settings().rules;

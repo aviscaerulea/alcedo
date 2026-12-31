@@ -20,7 +20,7 @@ from pathlib import Path
 
 PROGRAM = Path(__file__).parent.parent / "target" / "release" / "examples" / "drives.exe"
 
-work = Path(sys.argv[1]).resolve() / f"rapiq-drives-{os.getpid()}"
+work = Path(sys.argv[1]).resolve() / f"alcedo-drives-{os.getpid()}"
 work.mkdir()
 try:
     report = work / "report.txt"

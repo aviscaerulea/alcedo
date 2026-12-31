@@ -19,15 +19,21 @@ tasks:
       - cargo build --release
 
   test-all:
-    desc: 単体テストと画面テストをすべて実行する
+    desc: 単体テスト、導入のテスト、画面テストをすべて実行する
     cmds:
       - task: test
+      - task: test-install
       - task: test-ui
 
   test:
     desc: 単体テストを実行する
     cmds:
       - cargo test
+
+  test-install:
+    desc: 導入、更新、取り外しを、一時フォルダーの中でテストする（UAC の承認は要らない）
+    cmds:
+      - uv run --no-project e2e/install.py
 
   test-ui:
     desc: リリースビルドの画面とコマンドを、見えないデスクトップでテストする

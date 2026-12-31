@@ -2,7 +2,7 @@
 
 use crate::ui::shell::SystemMenu;
 use crate::ui::wide;
-use rapiq::engine::Exclusion;
+use alcedo::engine::Exclusion;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};

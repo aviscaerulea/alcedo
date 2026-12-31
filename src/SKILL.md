@@ -1,7 +1,7 @@
 ---
-name: rapiq
+name: alcedo
 description: >-
-  Find files and folders on this Windows PC by name with the rapiq command, which answers in well under a second from an index of local drives and Google Drive.
+  Find files and folders on this Windows PC by name with the alcedo command, which answers in well under a second from an index of local drives and Google Drive.
   Use it when the location of a file or folder is unknown, or when a search would otherwise walk a whole drive or Google Drive,
   such as 「〇〇のファイルはどこ」「〇〇というフォルダーを探して」「Google ドライブにある〇〇」.
 metadata:
@@ -9,19 +9,19 @@ metadata:
   hash: {hash}
 ---
 
-# rapiq
+# alcedo
 
 Run it with the full path, because it is not on PATH:
 
 ```bash
-"C:/Program Files/rapiq/rapiq-cli.exe" [--limit <count>] <term>...
+"C:/Program Files/alcedo/alcedo-cli.exe" [--limit <count>] <term>...
 ```
 
 - Prints one full path per line, best match first; a folder ends with `\`
 - Matches items whose full path contains every term, in any order; folder names narrow the result (`設計 見積 xlsx`)
 - Ignores case, full/half width, and hiragana/katakana differences
 - Returns up to 50 items. When the output reaches the limit and the target is not in it, add terms or raise `--limit` (at most 10000)
-- Exits 0 with no output when nothing matches, 1 on failure, and 2 on wrong usage, with the reason on stderr. If the reason is that rapiq is not running, ask the user to start rapiq
+- Exits 0 with no output when nothing matches, 1 on failure, and 2 on wrong usage, with the reason on stderr. If the reason is that alcedo is not running, ask the user to start alcedo
 
 ## Pitfalls
 

@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn set_2_older_settings_keep_the_behavior() {
-        let path = std::env::temp_dir().join(format!("rapiq-older-{}.toml", std::process::id()));
+        let path = std::env::temp_dir().join(format!("alcedo-older-{}.toml", std::process::id()));
         fs::write(&path, "visible_rows = 99\nrow_gap = 99\nlocal_interval = 5").unwrap();
         let loaded = Settings::load(&path).unwrap();
         fs::write(
@@ -351,7 +351,8 @@ mod tests {
 
     #[test]
     fn set_2_saved_settings_come_back() {
-        let path = std::env::temp_dir().join(format!("rapiq-settings-{}.toml", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("alcedo-settings-{}.toml", std::process::id()));
         assert_eq!(Settings::load(&path).unwrap(), Settings::default());
         let mut settings = Settings {
             local_interval: 5,

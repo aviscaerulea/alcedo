@@ -2,7 +2,7 @@
 
 use crate::ui::menu::FIRST_SYSTEM;
 use crate::ui::wide;
-use rapiq::engine::{App, Found};
+use alcedo::engine::{App, Found};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io;

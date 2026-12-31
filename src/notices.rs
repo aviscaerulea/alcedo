@@ -139,7 +139,7 @@ mod tests {
     #[test]
     fn act_7_hears_renames_and_removals_through_the_shell() {
         let top = fs::canonicalize(std::env::temp_dir()).unwrap();
-        let top = top.join(format!("rapiq-notices-{}", std::process::id()));
+        let top = top.join(format!("alcedo-notices-{}", std::process::id()));
         let shown = |name: &str| top.join(name).to_str().unwrap()[4..].to_owned();
         fs::create_dir_all(top.join("資料")).unwrap();
         fs::write(top.join("a.txt"), "").unwrap();

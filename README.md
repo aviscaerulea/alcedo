@@ -1,4 +1,4 @@
-# rapiq
+# alcedo
 
 Windows に常駐し、ショートカットキー 1 つで開く検索バーから、ファイル、フォルダー、アプリを瞬時に探すツールです。
 100 万件を超えるファイルでも打つそばから結果が並び、待機中は CPU を使いません。
@@ -30,7 +30,7 @@ Windows に常駐し、ショートカットキー 1 つで開く検索バーか
 ### 手順
 
 ソースを取得したフォルダーで、次のコマンドを実行します。
-ビルド、配置、Windows の起動時に始める設定まで終わり、rapiq が起動します。
+ビルド、配置、Windows の起動時に始める設定まで終わり、alcedo が起動します。
 
 ```bash
 task install
@@ -49,7 +49,7 @@ task uninstall
 次のコマンドで削除してください。
 
 ```powershell
-Remove-Item -Recurse "$HOME\.claude\skills\rapiq"
+Remove-Item -Recurse "$HOME\.claude\skills\alcedo"
 ```
 
 ## 使い方
@@ -72,23 +72,23 @@ Remove-Item -Recurse "$HOME\.claude\skills\rapiq"
 
 ### コマンドと AI エージェント
 
-rapiq が動いている間は、コマンドでも検索できます。
+alcedo が動いている間は、コマンドでも検索できます。
 ファイルとフォルダーのフルパスが、1 行に 1 件ずつ並びます（アプリは対象外）。
 表示は 50 件までで、`--limit <件数>` を付けると 1〜10000 件に変えられます。
 
 ```powershell
-& "C:\Program Files\rapiq\rapiq-cli.exe" 設計 見積
+& "C:\Program Files\alcedo\alcedo-cli.exe" 設計 見積
 ```
 
 AI エージェントに使い方を教えるスキル（`SKILL.md`）は、`--skill` を付けると出力します。
 Claude Code で使うには、PowerShell 7 で次のコマンドを実行します。
 
 ```powershell
-mkdir -Force "$HOME\.claude\skills\rapiq"
-& "C:\Program Files\rapiq\rapiq-cli.exe" --skill > "$HOME\.claude\skills\rapiq\SKILL.md"
+mkdir -Force "$HOME\.claude\skills\alcedo"
+& "C:\Program Files\alcedo\alcedo-cli.exe" --skill > "$HOME\.claude\skills\alcedo\SKILL.md"
 ```
 
-rapiq を更新した後は、`--skill` の出力にある `hash` の値が手元の `SKILL.md` と違えば、もう一度実行してください。
+alcedo を更新した後は、`--skill` の出力にある `hash` の値が手元の `SKILL.md` と違えば、もう一度実行してください。
 
 ## 設定
 

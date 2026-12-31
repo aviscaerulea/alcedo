@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn survives_a_restart() {
-        let path = std::env::temp_dir().join(format!("rapiq-history-{}.toml", std::process::id()));
+        let path = std::env::temp_dir().join(format!("alcedo-history-{}.toml", std::process::id()));
         let mut history = History::default();
         history.record("C:\\営業\\見積.xlsx", START);
         history.save(&path).unwrap();

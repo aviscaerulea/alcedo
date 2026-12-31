@@ -26,7 +26,7 @@ impl Tray {
             ..Default::default()
         };
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        write(&mut data.szTip, "rapiq");
+        write(&mut data.szTip, "alcedo");
         let tray = Tray { data };
         tray.add();
         tray
@@ -45,7 +45,7 @@ impl Tray {
         let mut data = self.data;
         data.uFlags |= NIF_INFO;
         data.dwInfoFlags = NIIF_WARNING;
-        write(&mut data.szInfoTitle, "rapiq");
+        write(&mut data.szInfoTitle, "alcedo");
         write(&mut data.szInfo, text);
         notify(NIM_MODIFY, &data);
     }

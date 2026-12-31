@@ -2,14 +2,14 @@
 //!
 //! 使い方：drives <作業用の空のフォルダー> <結果を書くファイル>
 //!
-//! 作業用のフォルダーのあるドライブを対象に、rapiq-indexer.exe を直接起動して確かめる。
+//! 作業用のフォルダーのあるドライブを対象に、alcedo-indexer.exe を直接起動して確かめる。
 //! 検査の番号は spec.md の要件に対応する。
 
-use rapiq::engine::{Engine, Found};
-use rapiq::protocol::Position;
-use rapiq::settings::Settings;
-use rapiq::store;
-use rapiq::updater::{self, Outside};
+use alcedo::engine::{Engine, Found};
+use alcedo::protocol::Position;
+use alcedo::settings::Settings;
+use alcedo::store;
+use alcedo::updater::{self, Outside};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,7 +22,7 @@ const LIMIT: Duration = Duration::from_secs(120);
 fn main() {
     let mut arguments = std::env::args().skip(1).map(PathBuf::from);
     let (work, report) = (arguments.next().unwrap(), arguments.next().unwrap());
-    rapiq::priority::favor_speed().unwrap();
+    alcedo::priority::favor_speed().unwrap();
     let failure = report.clone();
     std::panic::set_hook(Box::new(move |panic| {
         let _ = fs::write(&failure, format!("NG {panic}\n"));
@@ -37,10 +37,10 @@ fn check(work: &Path) -> Vec<String> {
     fs::create_dir_all(&data).unwrap();
     let put = |name: &str| fs::write(files.join(name), "").unwrap();
     for name in [
-        "rapiqcheck-keep.txt",
-        "rapiqcheck-old.txt",
-        "rapiqcheck-gone.txt",
-        "before/rapiqcheck-in.txt",
+        "alcedocheck-keep.txt",
+        "alcedocheck-old.txt",
+        "alcedocheck-gone.txt",
+        "before/alcedocheck-in.txt",
     ] {
         put(name);
     }
@@ -62,37 +62,37 @@ fn check(work: &Path) -> Vec<String> {
         &engine,
         &files,
         &[
-            "before\\rapiqcheck-in.txt",
-            "rapiqcheck-gone.txt",
-            "rapiqcheck-keep.txt",
-            "rapiqcheck-old.txt",
+            "before\\alcedocheck-in.txt",
+            "alcedocheck-gone.txt",
+            "alcedocheck-keep.txt",
+            "alcedocheck-old.txt",
         ],
     );
 
-    put("rapiqcheck-new.txt");
+    put("alcedocheck-new.txt");
     fs::rename(
-        files.join("rapiqcheck-old.txt"),
-        files.join("rapiqcheck-renamed.txt"),
+        files.join("alcedocheck-old.txt"),
+        files.join("alcedocheck-renamed.txt"),
     )
     .unwrap();
-    fs::remove_file(files.join("rapiqcheck-gone.txt")).unwrap();
+    fs::remove_file(files.join("alcedocheck-gone.txt")).unwrap();
     fs::rename(files.join("before"), files.join("after")).unwrap();
     let begin = Instant::now();
     engine.update_now();
     updated.recv_timeout(LIMIT).expect("更新が終わらない");
     lines.push(format!("OK 変更分だけ：{:?}", begin.elapsed()));
     let now = [
-        "after\\rapiqcheck-in.txt",
-        "rapiqcheck-keep.txt",
-        "rapiqcheck-new.txt",
-        "rapiqcheck-renamed.txt",
+        "after\\alcedocheck-in.txt",
+        "alcedocheck-keep.txt",
+        "alcedocheck-new.txt",
+        "alcedocheck-renamed.txt",
     ];
     expect(&engine, &files, &now);
 
     engine.save().unwrap();
     let index = data.join(format!("index-{}.bin", &drive[..1]));
     let saved = store::load(&index, &settings.rules).unwrap();
-    put("rapiqcheck-later.txt");
+    put("alcedocheck-later.txt");
     let lost = Position {
         journal: saved.position.journal.wrapping_add(1),
         ..saved.position
@@ -103,7 +103,7 @@ fn check(work: &Path) -> Vec<String> {
     while updated.try_recv().is_err() {
         let begin = Instant::now();
         assert!(
-            !again.search("rapiqcheck-keep", 200).is_empty(),
+            !again.search("alcedocheck-keep", 200).is_empty(),
             "IDX-2: 更新中に見つからない"
         );
         times.push(begin.elapsed());
@@ -111,7 +111,7 @@ fn check(work: &Path) -> Vec<String> {
     }
     let after: Vec<&str> = now[..2]
         .iter()
-        .chain(&["rapiqcheck-later.txt"])
+        .chain(&["alcedocheck-later.txt"])
         .chain(&now[2..])
         .copied()
         .collect();
@@ -131,7 +131,7 @@ fn start(data: &Path) -> (Arc<Engine>, Receiver<()>) {
     let engine = Arc::new(Engine::open(data).unwrap());
     let (sender, updated) = channel();
     let pipe = format!(
-        r"\\.\pipe\rapiq-drives-{}-{:p}",
+        r"\\.\pipe\alcedo-drives-{}-{:p}",
         std::process::id(),
         Arc::as_ptr(&engine)
     );
@@ -141,7 +141,7 @@ fn start(data: &Path) -> (Arc<Engine>, Receiver<()>) {
         .unwrap()
         .parent()
         .unwrap()
-        .join("rapiq-indexer.exe");
+        .join("alcedo-indexer.exe");
     let argument = pipe.clone();
     let launch = Box::new(move || Command::new(&indexer).arg(&argument).spawn().map(drop));
     let updated_once = Box::new(move || {
@@ -173,7 +173,7 @@ fn expect(engine: &Engine, files: &Path, names: &[&str]) {
     assert!(errors.is_empty(), "更新に失敗：{errors:?}");
     let top = files.to_str().unwrap().replace('/', "\\");
     let mut found: Vec<String> = engine
-        .search("rapiqcheck-", 200)
+        .search("alcedocheck-", 200)
         .into_iter()
         .filter_map(|found| match found {
             Found::File { path, .. } => path.strip_prefix(&format!("{top}\\")).map(str::to_owned),

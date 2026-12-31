@@ -763,8 +763,9 @@ mod tests {
     }
 
     fn engine(test: &str) -> (Engine, Place) {
-        let place =
-            Place(std::env::temp_dir().join(format!("rapiq-engine-{test}-{}", std::process::id())));
+        let place = Place(
+            std::env::temp_dir().join(format!("alcedo-engine-{test}-{}", std::process::id())),
+        );
         let _ = std::fs::remove_dir_all(&place.0);
         let rules = Rules {
             roots: vec!["D:\\".into()],

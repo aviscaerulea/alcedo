@@ -106,10 +106,10 @@ fn read_number(from: &mut File) -> io::Result<u32> {
     Ok(u32::from_le_bytes(bytes))
 }
 
-/// 動いている rapiq での検索。
+/// 動いている alcedo での検索。
 ///
 /// フルパスを良く合う順に返し、フォルダーの末尾には `\` を付ける。アプリは含めない。
-/// rapiq が動いていない場合は `NotFound` のエラーを返す。
+/// alcedo が動いていない場合は `NotFound` のエラーを返す。
 pub fn search(name: &str, text: &str, limit: u32) -> io::Result<Vec<String>> {
     let text = &text.as_bytes()[..text.floor_char_boundary(LONGEST_TEXT as usize)];
     let mut pipe = open(&pipe_name(name))?;
@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn cli_1_cli_2_answers_other_programs() {
-        let name = format!("rapiq-remote-{}", std::process::id());
+        let name = format!("alcedo-remote-{}", std::process::id());
         let work = std::env::temp_dir().join(&name);
         let engine = Arc::new(updater::tests::sample(
             &work,

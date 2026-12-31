@@ -7,7 +7,7 @@ const TEMPLATE: &str = include_str!("SKILL.md");
 /// 版とハッシュ値を入れたスキルの定義（`SKILL.md` の中身）。
 ///
 /// ハッシュ値は、版とハッシュ値の行を除いた中身から求める。
-/// 中身が同じなら、rapiq の版が違っても同じ値になる。
+/// 中身が同じなら、alcedo の版が違っても同じ値になる。
 pub fn text(version: &str) -> String {
     let template = TEMPLATE.replace('\r', "");
     let content: String = template
@@ -40,7 +40,7 @@ mod tests {
     #[test]
     fn cli_4_the_hash_ignores_the_version() {
         let (old, new) = (text("1.0.0"), text("2.0.0"));
-        assert!(old.starts_with("---\nname: rapiq\n"), "{old}");
+        assert!(old.starts_with("---\nname: alcedo\n"), "{old}");
         assert_eq!(line(&old, "version: "), "\"1.0.0\"");
         assert_eq!(line(&new, "version: "), "\"2.0.0\"");
         assert_eq!(line(&old, "hash: "), line(&new, "hash: "));

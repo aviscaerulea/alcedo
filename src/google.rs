@@ -28,9 +28,9 @@ pub struct Choice {
 
 /// Google ドライブのドライブ名（例：`G:`）。
 ///
-/// 環境変数 `RAPIQ_GOOGLE_DRIVE` があればその値を、なければボリュームの名前から見つけて返す。
+/// 環境変数 `ALCEDO_GOOGLE_DRIVE` があればその値を、なければボリュームの名前から見つけて返す。
 pub fn find() -> Option<String> {
-    if let Ok(drive) = env::var("RAPIQ_GOOGLE_DRIVE") {
+    if let Ok(drive) = env::var("ALCEDO_GOOGLE_DRIVE") {
         return Some(drive).filter(|drive| !drive.is_empty());
     }
     // SAFETY: ポインタを渡さない。
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn ggl_1_lists_only_folders() {
-        let top = std::env::temp_dir().join(format!("rapiq-google-{}", std::process::id()));
+        let top = std::env::temp_dir().join(format!("alcedo-google-{}", std::process::id()));
         for name in ["開発", "営業"] {
             fs::create_dir_all(top.join(SHARED_DRIVES).join(name)).unwrap();
         }

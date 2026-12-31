@@ -1,4 +1,4 @@
-//! rapiq の索引と検索。
+//! alcedo の索引と検索。
 
 pub mod engine;
 pub mod google;

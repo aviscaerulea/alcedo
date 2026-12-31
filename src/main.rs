@@ -1,6 +1,6 @@
-//! 常駐して検索バーを出す、rapiq の本体。
+//! 常駐して検索バーを出す、alcedo の本体。
 //!
-//! 使い方：rapiq [--quit]
+//! 使い方：alcedo [--quit]
 //!
 //! 起動済みのときは、その検索バーを開くか、`--quit` で終了させる。
 
@@ -8,10 +8,10 @@
 
 mod ui;
 
-use rapiq::engine::Engine;
-use rapiq::priority::favor_speed;
-use rapiq::remote;
-use rapiq::updater::{self, Outside};
+use alcedo::engine::Engine;
+use alcedo::priority::favor_speed;
+use alcedo::remote;
+use alcedo::updater::{self, Outside};
 use std::env;
 use std::error::Error;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -33,17 +33,17 @@ const LONGEST_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
 
 fn main() -> ExitCode {
-    let name = env::var("RAPIQ_NAME").unwrap_or_else(|_| "rapiq".to_owned());
+    let name = env::var("ALCEDO_NAME").unwrap_or_else(|_| "alcedo".to_owned());
     match run(&name) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let text = wide(&format!("rapiq を起動できません。\n{error}"));
+            let text = wide(&format!("alcedo を起動できません。\n{error}"));
             // SAFETY: 渡した文字列は呼び出しの間有効である。
             unsafe {
                 MessageBoxW(
                     Some(GetActiveWindow()),
                     PCWSTR(text.as_ptr()),
-                    w!("rapiq"),
+                    w!("alcedo"),
                     MB_ICONERROR,
                 )
             };
@@ -67,7 +67,7 @@ fn run(name: &str) -> Result<(), Box<dyn Error>> {
             return Ok(tell_running(window, quit)?);
         }
         if start.elapsed() > LONGEST_WAIT {
-            return Err("起動済みの rapiq が応答しません。".into());
+            return Err("起動済みの alcedo が応答しません。".into());
         }
         sleep(POLL);
     };
@@ -75,7 +75,7 @@ fn run(name: &str) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    let folder = match env::var_os("RAPIQ_DATA_DIR") {
+    let folder = match env::var_os("ALCEDO_DATA_DIR") {
         Some(folder) => PathBuf::from(folder),
         None => PathBuf::from(
             env::var_os("LOCALAPPDATA").ok_or("環境変数 LOCALAPPDATA がありません。")?,
@@ -90,7 +90,7 @@ fn run(name: &str) -> Result<(), Box<dyn Error>> {
     let bar = bar::Bar::create(engine.clone(), name)?;
     bar.use_hotkey(engine.settings().hotkey);
     if let Err(e) = remote::serve(name, engine.clone()) {
-        bar.warn(&format!("rapiq-cli からの検索を受け付けられません：{e}"));
+        bar.warn(&format!("alcedo-cli からの検索を受け付けられません：{e}"));
     }
 
     let (target, apps) = (bar.target(), engine.clone());
@@ -126,7 +126,7 @@ fn run(name: &str) -> Result<(), Box<dyn Error>> {
 
 /// 起動の権利の取得。
 ///
-/// 起動済みの rapiq があるときは `None` を返す。返したハンドルは、終了するまで保つ。
+/// 起動済みの alcedo があるときは `None` を返す。返したハンドルは、終了するまで保つ。
 fn claim(name: &str) -> windows::core::Result<Option<OwnedHandle>> {
     // SAFETY: 渡した文字列は呼び出しの間有効で、作ったハンドルにはほかに所有者がいない。
     unsafe {
@@ -137,7 +137,7 @@ fn claim(name: &str) -> windows::core::Result<Option<OwnedHandle>> {
     }
 }
 
-/// 起動済みの rapiq への合図。
+/// 起動済みの alcedo への合図。
 ///
 /// `quit` のとき終了させ、終わるまで待つ。
 fn tell_running(window: HWND, quit: bool) -> windows::core::Result<()> {

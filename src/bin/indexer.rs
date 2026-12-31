@@ -1,10 +1,10 @@
 //! 管理者権限でドライブを読み、本体へ送る索引役。
 //!
-//! 使い方：rapiq-indexer <本体が待ち受ける名前付きパイプ>
+//! 使い方：alcedo-indexer <本体が待ち受ける名前付きパイプ>
 
 #![windows_subsystem = "windows"]
 
-use rapiq::{protocol, volume};
+use alcedo::{protocol, volume};
 use std::fs::OpenOptions;
 use std::io::{self, BufReader, BufWriter};
 use std::os::windows::fs::OpenOptionsExt;

@@ -1,6 +1,6 @@
-//! 端末や AI エージェントから使う、rapiq の検索コマンド。
+//! 端末や AI エージェントから使う、alcedo の検索コマンド。
 
-use rapiq::{remote, skill};
+use alcedo::{remote, skill};
 use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -8,18 +8,18 @@ use std::process::ExitCode;
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 const DEFAULT_LIMIT: u32 = 50;
 const USAGE: &str = "\
-使い方：rapiq-cli [--limit <件数>] <語>...
-        rapiq-cli --skill | --version | --help
+使い方：alcedo-cli [--limit <件数>] <語>...
+        alcedo-cli --skill | --version | --help
 
 名前かフォルダー名に、すべての語を含むファイルとフォルダーのフルパスを、1 行に 1 件ずつ表示する。
-フォルダーの末尾には \\ を付ける。例：rapiq-cli 見積 xlsx
+フォルダーの末尾には \\ を付ける。例：alcedo-cli 見積 xlsx
 
   --limit <件数>  表示する最大の件数（1〜10000、省略時は 50）
   --skill         AI エージェント用の SKILL.md を表示する
   --version       版を表示する
   --help          この説明を表示する
 
-終了コード：0 は成功（1 件もないときも含む）、1 は rapiq が動いていないなどの失敗、2 は使い方の誤り
+終了コード：0 は成功（1 件もないときも含む）、1 は alcedo が動いていないなどの失敗、2 は使い方の誤り
 ";
 
 /// 引数の示す動作。
@@ -54,12 +54,12 @@ fn run(command: Command) -> io::Result<()> {
     let output = match command {
         Command::Show(text) => text,
         Command::Search { text, limit } => {
-            let name = env::var("RAPIQ_NAME").unwrap_or_else(|_| "rapiq".to_owned());
+            let name = env::var("ALCEDO_NAME").unwrap_or_else(|_| "alcedo".to_owned());
             let found = remote::search(&name, &text, limit).map_err(|e| match e.kind() {
                 io::ErrorKind::NotFound => {
-                    io::Error::other("rapiq が動いていません。rapiq を起動してください。")
+                    io::Error::other("alcedo が動いていません。alcedo を起動してください。")
                 }
-                _ => io::Error::other(format!("rapiq で検索できません：{e}")),
+                _ => io::Error::other(format!("alcedo で検索できません：{e}")),
             })?;
             found.iter().map(|path| format!("{path}\n")).collect()
         }
@@ -75,7 +75,7 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, String> {
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--skill" => return Ok(Command::Show(skill::text(VERSION))),
-            "--version" => return Ok(Command::Show(format!("rapiq-cli {VERSION}\n"))),
+            "--version" => return Ok(Command::Show(format!("alcedo-cli {VERSION}\n"))),
             "--help" | "-h" => return Ok(Command::Show(USAGE.to_owned())),
             "--limit" => {
                 limit = arguments

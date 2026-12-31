@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn idx_3_lists_names_without_excluded_ones() {
-        let top = std::env::temp_dir().join(format!("rapiq-walk-{}", std::process::id()));
+        let top = std::env::temp_dir().join(format!("alcedo-walk-{}", std::process::id()));
         fs::create_dir_all(top.join("資料/深い")).unwrap();
         fs::create_dir_all(top.join("skip/in")).unwrap();
         for file in ["資料/深い/見積.xlsx", "資料/a.tmp", "skip/in/b.txt"] {
@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn idx_6_does_not_follow_links() {
-        let top = std::env::temp_dir().join(format!("rapiq-link-{}", std::process::id()));
+        let top = std::env::temp_dir().join(format!("alcedo-link-{}", std::process::id()));
         fs::create_dir_all(top.join("real")).unwrap();
         fs::write(top.join("real/a.txt"), "").unwrap();
         let made = std::process::Command::new("cmd")
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn idx_8_rereads_only_changed_folders() {
-        let top = std::env::temp_dir().join(format!("rapiq-reread-{}", std::process::id()));
+        let top = std::env::temp_dir().join(format!("alcedo-reread-{}", std::process::id()));
         fs::create_dir_all(top.join("変わる/中")).unwrap();
         fs::create_dir_all(top.join("静か")).unwrap();
         for file in ["変わる/old.txt", "変わる/中/keep.txt", "静か/a.txt"] {
@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn idx_10_a_place_that_appeared_later_is_found() {
-        let top = std::env::temp_dir().join(format!("rapiq-place-{}", std::process::id()));
+        let top = std::env::temp_dir().join(format!("alcedo-place-{}", std::process::id()));
         fs::create_dir_all(&top).unwrap();
         let scope = Scope::new(&Rules {
             roots: vec!["X:\\共有\\設計".into()],
@@ -397,6 +397,6 @@ mod tests {
 
     #[test]
     fn idx_4_missing_drive_is_an_error() {
-        assert!(read_folders("Q:\\rapiq-missing".into(), "X:", &scope(), || false).is_err());
+        assert!(read_folders("Q:\\alcedo-missing".into(), "X:", &scope(), || false).is_err());
     }
 }

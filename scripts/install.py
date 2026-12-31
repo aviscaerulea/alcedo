@@ -5,13 +5,14 @@
 # ///
 #
 # ==================================================
-# rapiq の導入と取り外し
+# alcedo の導入と取り外し
 # 管理者権限の要る処理は、UAC の承認を 1 回受けた別のプロセスでまとめて行う。
 #
 # 引数:
 #   sys.argv[1]: install（導入と更新）か uninstall（取り外し）
 # ==================================================
 
+import contextlib
 import ctypes
 import os
 import shutil
@@ -24,11 +25,12 @@ import winreg
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-NAME = "rapiq"
+NAME = "alcedo"
+OLD_NAME = "rapiq"
 BUILT = Path(__file__).parent.parent / "target" / "release"
-PROGRAMS = ["rapiq.exe", "rapiq-indexer.exe", "rapiq-cli.exe"]
-FOLDER = Path(os.environ["ProgramFiles"]) / NAME
-DATA = Path(os.environ["LOCALAPPDATA"]) / NAME
+PROGRAM_FILES = Path(os.environ["ProgramFiles"])
+FOLDER = PROGRAM_FILES / NAME
+DATA = Path(os.environ["LOCALAPPDATA"]) / OLD_NAME
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 TASK = """<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -57,7 +59,7 @@ TASK = """<?xml version="1.0" encoding="UTF-16"?>
 
 def elevate(action, user):
     """管理者権限のプロセスでの、処理の実行と待機"""
-    with tempfile.TemporaryDirectory(prefix="rapiq-") as folder:
+    with tempfile.TemporaryDirectory(prefix="alcedo-") as folder:
         report = Path(folder) / "error.txt"
         report.touch()
         words = [str(Path(__file__).resolve()), action, user, str(report)]
@@ -78,26 +80,40 @@ def retry(act):
     return act()
 
 
+def programs(name):
+    """その名前で導入するプログラムのファイル名"""
+    return [f"{name}.exe", f"{name}-indexer.exe", f"{name}-cli.exe"]
+
+
 def place(user):
-    """プログラムの配置と、索引役のタスクの登録"""
+    """プログラムの配置、索引役のタスクの登録、旧名で導入したものの削除"""
     FOLDER.mkdir(exist_ok=True)
-    for program in PROGRAMS:
+    for program in programs(NAME):
         retry(lambda program=program: shutil.copyfile(BUILT / program, FOLDER / program))
-    command = escape(str(FOLDER / "rapiq-indexer.exe"))
-    with tempfile.TemporaryDirectory(prefix="rapiq-") as folder:
+    command = escape(str(FOLDER / "alcedo-indexer.exe"))
+    with tempfile.TemporaryDirectory(prefix="alcedo-") as folder:
         task = Path(folder) / "task.xml"
         task.write_text(TASK.format(user=escape(user), command=command, pipe=rf"\\.\pipe\{NAME}"), encoding="utf-16")
         run(["schtasks", "/create", "/tn", NAME, "/xml", str(task), "/f"])
+    remove(OLD_NAME)
 
 
 def clear(_user):
+    """旧名のものも含めた、導入したものの削除"""
+    for name in (NAME, OLD_NAME):
+        remove(name)
+
+
+def remove(name):
     """プログラムと、索引役のタスクの削除"""
-    if subprocess.run(["schtasks", "/query", "/tn", NAME], capture_output=True, check=False).returncode == 0:
-        run(["schtasks", "/delete", "/tn", NAME, "/f"])
-    for program in PROGRAMS:
-        retry(lambda program=program: (FOLDER / program).unlink(missing_ok=True))
-    if FOLDER.exists():
-        FOLDER.rmdir()
+    if subprocess.run(["schtasks", "/query", "/tn", name], capture_output=True, check=False).returncode == 0:
+        run(["schtasks", "/delete", "/tn", name, "/f"])
+    folder = PROGRAM_FILES / name
+    for program in programs(name):
+        retry(lambda program=program: (folder / program).unlink(missing_ok=True))
+    if folder.exists():
+        with contextlib.suppress(PermissionError):
+            folder.rmdir()
 
 
 def run(command):
@@ -107,22 +123,43 @@ def run(command):
         raise RuntimeError(f"{command[0]}：{result.stderr or result.stdout}")
 
 
+def installed():
+    """導入済みの本体（旧名のものを含む）"""
+    return [program for name in (NAME, OLD_NAME) if (program := PROGRAM_FILES / name / f"{name}.exe").exists()]
+
+
 def quit_running():
-    """動いている rapiq の終了"""
-    program = next((folder / "rapiq.exe" for folder in (FOLDER, BUILT) if (folder / "rapiq.exe").exists()), None)
-    if program:
+    """動いている alcedo の終了"""
+    for program in installed() or [built for built in [BUILT / f"{NAME}.exe"] if built.exists()]:
         subprocess.run([str(program), "--quit"], check=True, timeout=60)
+
+
+def tell_leftover():
+    """ほかのプログラムが使っていて消せなかった、空のフォルダーの表示"""
+    for name in (NAME, OLD_NAME):
+        folder = PROGRAM_FILES / name
+        if folder.exists() and not any(folder.iterdir()):
+            print(f"{folder} はほかのプログラムが使っているため、空のまま残した")
+
+
+def forget_startup(key, name):
+    """自動起動の登録の削除"""
+    if not any(winreg.EnumValue(key, at)[0] == name for at in range(winreg.QueryInfoKey(key)[1])):
+        return False
+    winreg.DeleteValue(key, name)
+    return True
 
 
 def install():
     """導入と更新"""
-    is_new = not (FOLDER / "rapiq.exe").exists()
+    is_new = not installed()
     quit_running()
     elevate("place", f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}")
-    if is_new:
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
-            winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, f'"{FOLDER / "rapiq.exe"}"')
-    subprocess.Popen([str(FOLDER / "rapiq.exe")], cwd=FOLDER)
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
+        if forget_startup(key, OLD_NAME) or is_new:
+            winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, f'"{FOLDER / "alcedo.exe"}"')
+    subprocess.Popen([str(FOLDER / "alcedo.exe")], cwd=Path.home())
+    tell_leftover()
     print(f"{FOLDER} に導入し、起動した")
 
 
@@ -131,10 +168,11 @@ def uninstall():
     quit_running()
     elevate("clear", "-")
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
-        if any(winreg.EnumValue(key, at)[0] == NAME for at in range(winreg.QueryInfoKey(key)[1])):
-            winreg.DeleteValue(key, NAME)
+        for name in (NAME, OLD_NAME):
+            forget_startup(key, name)
     if DATA.exists():
         shutil.rmtree(DATA)
+    tell_leftover()
     print("取り外した")
 
 

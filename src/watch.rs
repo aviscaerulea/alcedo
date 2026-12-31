@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn idx_8_reports_folders_whose_contents_changed() {
-        let top = std::env::temp_dir().join(format!("rapiq-watch-{}", std::process::id()));
+        let top = std::env::temp_dir().join(format!("alcedo-watch-{}", std::process::id()));
         fs::create_dir_all(top.join("資料/深い")).unwrap();
         fs::create_dir_all(top.join("静か")).unwrap();
         fs::write(top.join("静か/a.txt"), "").unwrap();
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn idx_9_too_many_changes_are_reported_as_lost() {
-        let top = std::env::temp_dir().join(format!("rapiq-lost-{}", std::process::id()));
+        let top = std::env::temp_dir().join(format!("alcedo-lost-{}", std::process::id()));
         fs::create_dir_all(&top).unwrap();
         let mut watch = Watch::open(top.to_str().unwrap()).unwrap();
         let name = |n: usize| top.join(format!("{n}-{}", "x".repeat(200)));

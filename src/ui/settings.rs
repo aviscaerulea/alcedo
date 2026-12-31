@@ -5,10 +5,10 @@ use crate::ui::dress::Dress;
 use crate::ui::shell::pick_folder;
 use crate::ui::theme::{Theme, font};
 use crate::ui::{google as google_form, startup, wide};
-use rapiq::engine::{Exclusion, Status};
-use rapiq::google::{self, Choice};
-use rapiq::scope::Rules;
-use rapiq::settings::{
+use alcedo::engine::{Exclusion, Status};
+use alcedo::google::{self, Choice};
+use alcedo::scope::Rules;
+use alcedo::settings::{
     CloseAfter, Color, FEWEST_ROWS, Hotkey, LONGEST_INTERVAL, MOST_ROWS, Monitor,
     SHORTEST_INTERVAL, Settings, WIDEST_GAP,
 };
@@ -26,7 +26,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
-const CLASS: PCWSTR = w!("rapiq-settings");
+const CLASS: PCWSTR = w!("alcedo-settings");
 const WIDTH: i32 = 940;
 const HEIGHT: i32 = 512;
 const COUNT_TIMER: usize = 1;

@@ -4,7 +4,7 @@ use crate::ui::dress::Dress;
 use crate::ui::settings::{Part, create_controls, move_controls};
 use crate::ui::theme::Theme;
 use crate::ui::{theme::font, wide};
-use rapiq::google::Choice;
+use alcedo::google::Choice;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Win32::Foundation::*;
@@ -16,7 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, PWSTR, Result, w};
 
-const CLASS: PCWSTR = w!("rapiq-google");
+const CLASS: PCWSTR = w!("alcedo-google");
 const WIDTH: i32 = 480;
 const HEIGHT: i32 = 520;
 

@@ -1,6 +1,6 @@
 //! 配色と文字。
 
-use rapiq::settings::Color;
+use alcedo::settings::Color;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS};
 use windows::Win32::Graphics::Gdi::{CLEARTYPE_QUALITY, CreateFontIndirectW, HDC, HFONT, LOGFONTW};
