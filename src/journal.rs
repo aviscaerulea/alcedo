@@ -8,8 +8,10 @@ use crate::protocol::{Node, Position};
 use crate::scope::{Folder, Scope};
 use crate::volume::{self, CHANGES_LIMIT};
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use windows::Win32::Foundation::{
@@ -24,6 +26,7 @@ const READ_WITHOUT_PRIVILEGE: u32 = 0x0009_03AB;
 
 const LONGEST_PATH: usize = 1 << 15;
 const TRIES: usize = 3;
+const SEPARATOR: u16 = b'\\' as u16;
 const SHARE_ALL: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
 const OPEN_ITSELF: u32 = FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0;
 const LEAVES_A_NAME: u32 = USN_REASON_FILE_DELETE
@@ -276,10 +279,12 @@ fn is_missing(error: &io::Error) -> bool {
 }
 
 /// 番号から今の内容を引く処理。1 回の読み取りの間、親フォルダーの番号を使い回す。
+///
+/// 名前は対にならないサロゲートを含みうるため、開くためのパスは UTF-16 のまま扱う。
 struct Reader<'a> {
     journal: &'a Journal,
     scope: &'a Scope,
-    parents: HashMap<String, u32>,
+    parents: HashMap<Vec<u16>, u32>,
     path: Vec<u16>,
 }
 
@@ -337,15 +342,18 @@ impl Reader<'_> {
         };
         let mut names = Vec::new();
         for path in paths {
-            let Some((parent, name)) = path.rsplit_once('\\') else {
+            let Some(end) = path.iter().rposition(|&unit| unit == SEPARATOR) else {
                 continue;
             };
-            if self.is_target(&path, parent, name, folder) {
+            let parent = &path[..end];
+            let [whole, above, name] =
+                [&path, parent, &path[end + 1..]].map(String::from_utf16_lossy);
+            if self.is_target(&whole, &above, &name, folder) {
                 names.push(Node {
                     record: number,
                     parent: self.parent(parent)?,
                     modified,
-                    name: name.to_owned(),
+                    name,
                 });
             }
         }
@@ -366,17 +374,20 @@ impl Reader<'_> {
     }
 
     /// 親フォルダーの番号。`path` は、ドライブ名のない `\` 始まりのパスか、空（ドライブ）とする。
-    fn parent(&mut self, path: &str) -> io::Result<u32> {
+    fn parent(&mut self, path: &[u16]) -> io::Result<u32> {
         if let Some(&number) = self.parents.get(path) {
             return Ok(number);
         }
-        let number = record(&format!("{}{path}\\", self.journal.drive))?;
+        let mut folder = OsString::from(&self.journal.drive);
+        folder.push(OsString::from_wide(path));
+        folder.push("\\");
+        let number = record(&folder)?;
         self.parents.insert(path.to_owned(), number);
         Ok(number)
     }
 
     /// 開いたファイルの、ドライブ名のないパス。
-    fn path(&mut self, file: &File) -> io::Result<String> {
+    fn path(&mut self, file: &File) -> io::Result<Vec<u16>> {
         // SAFETY: 受け取り先の長さはスライスが持つ。
         let length = unsafe {
             GetFinalPathNameByHandleW(
@@ -388,12 +399,16 @@ impl Reader<'_> {
         if length == 0 || length > self.path.len() {
             return Err(io::Error::last_os_error());
         }
-        Ok(String::from_utf16_lossy(&self.path[..length]))
+        Ok(self.path[..length].to_vec())
     }
 
     /// 同じファイルを指すすべての名前（ハードリンク）の、ドライブ名のないパス。
-    fn links(&mut self, path: &str) -> io::Result<Vec<String>> {
-        let first = HSTRING::from(format!(r"\\?\{}{path}", self.journal.drive));
+    fn links(&mut self, path: &[u16]) -> io::Result<Vec<Vec<u16>>> {
+        let mut first: Vec<u16> = format!(r"\\?\{}", self.journal.drive)
+            .encode_utf16()
+            .collect();
+        first.extend_from_slice(path);
+        let first = HSTRING::from_wide(&first);
         let mut found = Vec::new();
         let mut length = self.path.len() as u32;
         // SAFETY: 受け取り先は `length` の長さを持ち、開いた検索はここで 1 回だけ閉じる。
@@ -402,8 +417,8 @@ impl Reader<'_> {
                 .map_err(|_| io::Error::last_os_error())?;
             loop {
                 let end = (length as usize).min(self.path.len());
-                let text = String::from_utf16_lossy(&self.path[..end]);
-                found.push(text.trim_end_matches('\0').to_owned());
+                let name = self.path[..end].split(|&unit| unit == 0).next();
+                found.push(name.unwrap_or_default().to_vec());
                 length = self.path.len() as u32;
                 if FindNextFileNameW(search, &mut length, PWSTR(self.path.as_mut_ptr())).is_err() {
                     break;
@@ -425,12 +440,14 @@ fn information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
 }
 
 /// ドライブ名から始まるパスの、ドライブの中での識別番号。
-pub fn record(path: &str) -> io::Result<u32> {
+pub fn record(path: impl AsRef<OsStr>) -> io::Result<u32> {
+    let mut whole = OsString::from(r"\\?\");
+    whole.push(path);
     let file = OpenOptions::new()
         .access_mode(0)
         .share_mode(SHARE_ALL)
         .custom_flags(OPEN_ITSELF)
-        .open(format!(r"\\?\{path}"))?;
+        .open(whole)?;
     Ok(information(&file)?.nFileIndexLow)
 }
 
@@ -661,6 +678,33 @@ pub mod tests {
         fs::remove_file(place.path("対象/元.txt")).unwrap();
         place.catch();
         assert_eq!(place.found(), ["束", "束\\別名.txt"]);
+    }
+
+    #[test]
+    fn idx_13_catches_changes_under_a_name_with_a_broken_surrogate() {
+        let mut place = place("surrogate", &["対象/残る.txt"]);
+        let name = |end: &str| {
+            let mut units = vec![u16::from(b'a'), 0xD800];
+            units.extend(end.encode_utf16());
+            OsString::from_wide(&units)
+        };
+        let folder = place.path("対象").join(name(""));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("中.txt"), "").unwrap();
+        place.catch();
+        fs::write(folder.join(name(".txt")), "").unwrap();
+        fs::hard_link(folder.join(name(".txt")), folder.join("別名.txt")).unwrap();
+        place.catch();
+        assert_eq!(
+            place.found(),
+            [
+                "a\u{FFFD}",
+                "a\u{FFFD}\\a\u{FFFD}.txt",
+                "a\u{FFFD}\\中.txt",
+                "a\u{FFFD}\\別名.txt",
+                "残る.txt"
+            ]
+        );
     }
 
     #[test]
