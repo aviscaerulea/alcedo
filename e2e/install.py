@@ -37,6 +37,7 @@ broken = []
 start = subprocess.Popen
 run = subprocess.run
 elevate = target.elevate
+copy = target.shutil.copyfile
 
 
 def fake_run(command, **_options):
@@ -80,6 +81,26 @@ def check_elevation():
 def fake_start(command, **_options):
     """プログラムの起動の偽物"""
     calls.append((Path(command[0]).name, "起動"))
+
+
+def copy_halfway(source, to):
+    """本体だけを途中まで書いて失敗する、コピーの偽物"""
+    if Path(source).name != "alcedo.exe":
+        return copy(source, to)
+    Path(to).write_text("途中", encoding="utf-8")
+    raise OSError("ディスクの空きがない")
+
+
+def fail_to_copy():
+    """本体のコピーが途中で失敗する導入"""
+    target.shutil.copyfile = copy_halfway
+    try:
+        target.install(BUILT)
+        sys.exit("NG INS-1：本体のコピーに失敗しても導入を続けた")
+    except OSError:
+        pass
+    finally:
+        target.shutil.copyfile = copy
 
 
 def startup():
@@ -142,6 +163,18 @@ try:
     target.install(BUILT)
     check("INS-1：失敗した導入のやり直し", new, new, new, False)
     target.uninstall()
+
+    fail_to_copy()
+    if broken_body := target.installed():
+        sys.exit(f"NG INS-1：書きかけの本体が残った：{broken_body}")
+    target.install(BUILT)
+    check("INS-1：本体のコピーに失敗した導入のやり直し", new, new, new, False)
+    fail_to_copy()
+    if (PROGRAMS / "alcedo" / "alcedo.exe").read_text(encoding="utf-8") != "alcedo":
+        sys.exit("NG INS-1：更新の失敗で、元の本体が壊れた")
+    (PROGRAMS / "alcedo" / "alcedo.exe.new").write_text("途中", encoding="utf-8")
+    target.uninstall()
+    check("INS-2：書きかけの本体も含めた取り外し", set(), set(), set(), False)
 
     put_rapiq(with_startup=True)
     (BUILT / "alcedo-indexer.exe").rename(BUILT / "none")

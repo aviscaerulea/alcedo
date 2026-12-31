@@ -90,6 +90,11 @@ def programs(name):
     return [f"{name}.exe", f"{name}-indexer.exe", f"{name}-cli.exe"]
 
 
+def working(program):
+    """置き換える前の、書きかけのファイル名"""
+    return f"{program}.new"
+
+
 def place(user, source):
     """プログラムの配置、索引役のタスクの登録、旧名で導入したものの削除"""
     FOLDER.mkdir(exist_ok=True)
@@ -101,8 +106,14 @@ def place(user, source):
         task = Path(folder) / "task.xml"
         task.write_text(TASK.format(user=escape(user), command=command, pipe=rf"\\.\pipe\{NAME}"), encoding="utf-16")
         run(["schtasks", "/create", "/tn", NAME, "/xml", str(task), "/f"])
-    # 本体の有無で導入済みかを判定するため、途中で失敗したときに残らないよう、最後に置く。
-    retry(lambda: shutil.copyfile(Path(source) / body, FOLDER / body))
+    # 本体の有無で導入済みかを判定するため、途中で失敗したときに書きかけが残らないよう、最後に、別名で書き終えてから置く。
+    # 一時フォルダーで書くと、利用者が書き換えられるアクセス権を引き継ぎうるため、同じフォルダーで書く。
+    half = FOLDER / working(body)
+    try:
+        retry(lambda: shutil.copyfile(Path(source) / body, half))
+        retry(lambda: os.replace(half, FOLDER / body))
+    finally:
+        half.unlink(missing_ok=True)
     remove(OLD_NAME)
 
 
@@ -117,7 +128,8 @@ def remove(name):
     if subprocess.run(["schtasks", "/query", "/tn", name], capture_output=True, check=False).returncode == 0:
         run(["schtasks", "/delete", "/tn", name, "/f"])
     folder = PROGRAM_FILES / name
-    for program in programs(name):
+    body, *others = programs(name)
+    for program in [body, working(body), *others]:
         retry(lambda program=program: (folder / program).unlink(missing_ok=True))
     if folder.exists():
         with contextlib.suppress(PermissionError):
