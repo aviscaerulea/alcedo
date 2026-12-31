@@ -154,10 +154,13 @@ def read_text(window):
 
 
 def list_items(window):
-    """一覧のすべての行"""
+    """一覧のすべての行
+
+    長さを聞いてから受け取るまでに長い行へ変わりうるため、バッファには余裕を持たせる。
+    """
     items = []
     for at in range(user.SendMessageW(window, LB_GETCOUNT, 0, None)):
-        text = C.create_unicode_buffer(user.SendMessageW(window, LB_GETTEXTLEN, at, None) + 1)
+        text = C.create_unicode_buffer(user.SendMessageW(window, LB_GETTEXTLEN, at, None) + 4096)
         user.SendMessageW(window, LB_GETTEXT, at, text)
         items.append(text.value)
     return items
