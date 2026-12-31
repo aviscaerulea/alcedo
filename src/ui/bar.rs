@@ -418,6 +418,9 @@ impl Bar {
     pub fn settings_changed(&self) {
         if self.is_visible() {
             self.end_rename();
+            if !self.engine.can_undo() && self.undoable.take().is_some() {
+                self.note.replace(None);
+            }
             self.use_settings();
             self.resize();
             self.search_again();
@@ -1050,7 +1053,10 @@ impl Bar {
                 self.note.replace(None);
                 self.search();
             }
-            Err(e) => self.set_note(format!("除外を取り消せません：{e}")),
+            Err(e) => {
+                self.undoable.replace(Some(exclusion));
+                self.set_note(format!("除外を取り消せません：{e}"));
+            }
         }
     }
 

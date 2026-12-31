@@ -385,19 +385,21 @@ impl Engine {
     /// 直前の除外の取り消し。
     ///
     /// 取り消せるものがなければ何もせず、`false` を返す。
+    /// 設定の保存に失敗した場合は、もう一度取り消せる。
     pub fn undo_exclusion(&self) -> io::Result<bool> {
         let mut state = self.lock();
-        let Some(undo) = state.undo.take() else {
+        let Some(rules) = state.undo.as_ref().map(|undo| undo.rules.clone()) else {
             return Ok(false);
         };
         let settings = Settings {
-            rules: undo.rules,
+            rules,
             ..state.settings.clone()
         };
         settings.save(&self.settings_path())?;
         state.settings = settings;
         let detects = state.detects();
-        let before = undo.before.into_iter().zip(undo.after);
+        let undo = state.undo.take().into_iter();
+        let before = undo.flat_map(|undo| undo.before.into_iter().zip(undo.after));
         for (drive, (before, after)) in state.drives.iter_mut().zip(before) {
             let is_followed = detects
                 && drive.fixed
@@ -415,6 +417,11 @@ impl Engine {
         }
         self.wake.notify_all();
         Ok(true)
+    }
+
+    /// 取り消せる除外があるかの判定。
+    pub fn can_undo(&self) -> bool {
+        self.lock().undo.is_some()
     }
 
     /// 取り消しに使う情報の破棄。
@@ -1032,6 +1039,28 @@ mod tests {
                 .is_empty()
         );
         assert!(!engine.undo_exclusion().unwrap());
+    }
+
+    #[test]
+    fn exc_4_undo_works_again_after_a_failed_save() {
+        let (engine, place) = engine("failed-undo");
+        engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
+        let blocker = place.0.join("settings.new");
+        std::fs::create_dir(&blocker).unwrap();
+        assert!(engine.undo_exclusion().is_err());
+        assert!(engine.can_undo() && names(&engine, "bak").is_empty());
+        std::fs::remove_dir(&blocker).unwrap();
+        assert!(engine.undo_exclusion().unwrap());
+        assert_eq!(names(&engine, "bak").len(), 3);
+    }
+
+    #[test]
+    fn exc_4_saving_the_settings_ends_the_undo() {
+        let (engine, _place) = engine("saved-undo");
+        engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
+        assert!(engine.can_undo());
+        engine.apply(engine.settings()).unwrap();
+        assert!(!engine.can_undo());
     }
 
     #[test]
