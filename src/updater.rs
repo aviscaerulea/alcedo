@@ -176,9 +176,6 @@ fn wait_for_due(engine: &Engine, fixed: bool) -> Batch {
                 continue;
             }
             drive.due = left.is_zero();
-            // ほかのドライブで場所を選んだだけの更新は、ドライブの変更をすべて読むとは限らない。
-            let reads_all = fixed || drive.due || drive.wants_full;
-            drive.started = reads_all.then(Instant::now);
             due.push(drive.clone());
             if drive.due || detects {
                 drive.checked = Some(Instant::now());
@@ -259,6 +256,7 @@ fn update_fixed(engine: &Engine, outside: &Outside, batch: &Batch) {
 /// 全件の読み直しが要る場合は `false` を返す。
 fn update_detected(engine: &Engine, rules: &Rules, drive: &Drive) -> io::Result<bool> {
     let scope = Scope::new(rules);
+    let read = Some(Instant::now());
     let caught = Journal::open(&drive.name)?.read(drive.position, &drive.index, &scope)?;
     let Caught::Changes(position, changes) = caught else {
         return Ok(false);
@@ -268,7 +266,7 @@ fn update_detected(engine: &Engine, rules: &Rules, drive: &Drive) -> io::Result<
         Merged::Updated(index) => Some(*index),
         Merged::NeedsFull => return Ok(false),
     };
-    succeed(engine, rules, drive, index, position, false);
+    succeed(engine, rules, drive, index, position, read, false);
     Ok(true)
 }
 
@@ -309,6 +307,8 @@ fn ask(
             },
         })
         .collect();
+    // 索引役は依頼を受けてから読むため、起動と接続を待つ間の変更も、返答にすべて入る。
+    let read = Some(Instant::now());
     write_requests(&mut &pipe, &requests)?;
     let mut from = BufReader::with_capacity(1 << 20, &pipe);
     let scope = Scope::new(rules);
@@ -318,15 +318,15 @@ fn ask(
             Reply::Failed(reason) => fail(engine, &drive.name, &io::Error::other(reason)),
             Reply::Full(position) => {
                 let index = read_full(&mut from, &scope, &drive.name, ROOT_RECORD)?;
-                succeed(engine, rules, drive, Some(index), position, true);
+                succeed(engine, rules, drive, Some(index), position, read, true);
             }
             Reply::Changes(position) => {
                 let changes = read_changes(&mut from)?;
                 match merge(&drive.index, &scope, &drive.name, &changes) {
-                    Merged::Same => succeed(engine, rules, drive, None, position, false),
+                    Merged::Same => succeed(engine, rules, drive, None, position, read, false),
                     Merged::Updated(index) => {
                         let index = *index;
-                        succeed(engine, rules, drive, Some(index), position, false)
+                        succeed(engine, rules, drive, Some(index), position, read, false)
                     }
                     Merged::NeedsFull => {
                         *full = true;
@@ -354,6 +354,7 @@ fn update_other(
     let scope = Scope::new(rules);
     let mut stale = Stale::default();
     drive.places.iter().for_each(|place| stale.tree(place));
+    let start = Instant::now();
     let known = listings
         .remove(&drive.name)
         .filter(|listing| now() < listing.read + DAY)
@@ -369,6 +370,8 @@ fn update_other(
         stale.tree(&drive.name);
         listing = Listing::start(&top);
     }
+    // 監視のないドライブで場所を選んだだけの更新は、ほかの場所の変更を読まない。
+    let read = (everything || seen.is_some()).then_some(start);
     let changed = seen.unwrap_or_default().into_iter();
     changed
         .map(|folder| format!("{top}{folder}"))
@@ -392,7 +395,7 @@ fn update_other(
     match index {
         Ok(index) => {
             let save = everything && index.is_some();
-            succeed(engine, rules, drive, index, Position::default(), save);
+            succeed(engine, rules, drive, index, Position::default(), read, save);
             listings.extend(listing.map(|listing| (drive.name.clone(), listing)));
         }
         // 途中で指定が変わったため、消した依頼を戻し、今の指定ですぐにやり直す。
@@ -423,12 +426,14 @@ impl Listing {
 /// `drive` は更新を始めたときの状態とし、`index` が `None` のとき、そのときの索引のままとする。
 /// `None` でも、更新の途中で差し替わった索引は始めたときのものに戻し、途中の削除と改名を反映し直す。
 /// `None` で、途中に新しい更新の依頼が入っていた場合は、全件の読み直しの予約を残す。
+/// `read` は、その時刻より前の変更をすべて読んだことを表し、すべては読んでいなければ `None` とする。
 fn succeed(
     engine: &Engine,
     rules: &Rules,
     drive: &Drive,
     index: Option<Index>,
     position: Position,
+    read: Option<Instant>,
     save: bool,
 ) {
     let name = &drive.name;
@@ -436,7 +441,7 @@ fn succeed(
     let index = index.map_or_else(|| drive.index.clone(), Arc::new);
     engine.commit(name, index, rules, |after, current| {
         after.position = position;
-        after.mark_read();
+        after.read = read.or(after.read);
         after.updated = now();
         after.error = None;
         if current == rules && (is_new || !after.due) {
@@ -504,8 +509,9 @@ pub fn start(engine: Arc<Engine>, outside: Outside) {
 pub(crate) mod tests {
     use super::*;
     use crate::engine::{Change, Exclusion, Found};
+    use crate::index::Item;
     use crate::journal::tests::{Place, place};
-    use crate::protocol::{read_requests, write_end, write_reply};
+    use crate::protocol::{read_requests, write_end, write_file, write_reply};
     use crate::settings::Settings;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -734,7 +740,15 @@ pub(crate) mod tests {
         engine.apply(settings).unwrap();
         engine.apply(before.clone()).unwrap();
         let position = Position::default();
-        succeed(&engine, &before.rules, &started, None, position, false);
+        succeed(
+            &engine,
+            &before.rules,
+            &started,
+            None,
+            position,
+            None,
+            false,
+        );
         let drive = engine.lock().drives[0].clone();
         fs::remove_dir_all(&work).unwrap();
         assert!(drive.wants_full && drive.due);
@@ -771,6 +785,7 @@ pub(crate) mod tests {
         let batch = wait_for_due(&rig.engine, false);
         let (rules, started) = (&batch.rules, &batch.drives[0]);
         let recreated = (*started.index).clone();
+        let read = Some(Instant::now());
         rig.engine.change(&removed, noticed);
         assert!(rig.found("txt").is_empty());
         let position = Position::default();
@@ -780,6 +795,7 @@ pub(crate) mod tests {
             started,
             Some(recreated),
             position,
+            read,
             false,
         );
         assert_eq!(rig.found("txt"), ["a-1.txt"]);
@@ -815,7 +831,7 @@ pub(crate) mod tests {
         let rules = engine.settings().rules;
         engine.change(&Change::Removed("X:\\a.txt".into()), Instant::now());
         let position = Position::default();
-        succeed(&engine, &rules, &started, None, position, false);
+        succeed(&engine, &rules, &started, None, position, None, false);
         let wants_full = engine.lock().drives[0].wants_full;
         let found = engine.search("txt", 10).len();
         fs::remove_dir_all(&work).unwrap();
@@ -850,7 +866,7 @@ pub(crate) mod tests {
                     assert!(engine.undo_exclusion().unwrap());
                 });
                 let index = Some((*started.index).clone());
-                succeed(&engine, &rules, &started, index, position(20), false);
+                succeed(&engine, &rules, &started, index, position(20), None, false);
             });
             let drive = engine.lock().drives[0].clone();
             assert!(drive.due);
@@ -860,6 +876,58 @@ pub(crate) mod tests {
             }
         }
         fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
+    fn act_7_an_old_notice_keeps_what_an_update_of_a_place_read() {
+        let mut rig = Rig::new("notice-place", &["one", "two"]);
+        rig.put("one/a-1.txt");
+        rig.put("two/a-2.txt");
+        rig.update();
+        let removed = Change::Removed(format!("{}\\one\\a-1.txt", rig.drive));
+        let noticed = Instant::now();
+        rig.engine.update_place(&format!("{}\\two", rig.drive));
+        rig.update();
+        rig.engine.change(&removed, noticed);
+        assert_eq!(rig.found("txt"), ["a-1.txt", "a-2.txt"]);
+        rig.engine.change(&removed, Instant::now());
+        assert_eq!(rig.found("txt"), ["a-2.txt"]);
+    }
+
+    #[test]
+    fn act_7_a_notice_before_the_indexer_reads_keeps_a_recreated_file() {
+        let work = std::env::temp_dir().join(format!("alcedo-recreated-{}", std::process::id()));
+        let engine = Arc::new(sample(&work, &["a.txt"]));
+        let pipe = format!(r"\\.\pipe\alcedo-recreated-{}", std::process::id());
+        let (name, notified) = (pipe.clone(), engine.clone());
+        let outside = Outside {
+            pipe,
+            launch: Box::new(move || {
+                notified.change(&Change::Removed("X:\\a.txt".into()), Instant::now());
+                let name = name.clone();
+                std::thread::spawn(move || {
+                    let mut options = fs::OpenOptions::new();
+                    let mut to = options.read(true).write(true).open(name).unwrap();
+                    read_requests(&mut to).unwrap();
+                    write_reply(&mut to, &Reply::Full(Position::default())).unwrap();
+                    let recreated = Item {
+                        record: 100,
+                        parent: ROOT_RECORD,
+                        modified: 0,
+                        name: "a.txt",
+                    };
+                    write_file(&mut to, recreated).unwrap();
+                    write_end(&mut to).unwrap();
+                });
+                Ok(())
+            }),
+            updated: Box::new(|_| ()),
+        };
+        let drives = engine.lock().drives.clone();
+        update_local(&engine, &outside, &engine.settings().rules, &drives);
+        let found = engine.search("a.txt", 10).len();
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!(found, 1);
     }
 
     #[test]
@@ -874,7 +942,15 @@ pub(crate) mod tests {
                 (drive.wants_full, drive.due) = (false, false);
                 drive.clone()
             };
-            succeed(&engine, &rules, &started, index, Position::default(), false);
+            succeed(
+                &engine,
+                &rules,
+                &started,
+                index,
+                Position::default(),
+                None,
+                false,
+            );
             let drive = &engine.lock().drives[0];
             drive.wants_full && drive.due
         };

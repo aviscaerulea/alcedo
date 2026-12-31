@@ -101,8 +101,6 @@ pub(crate) struct Drive {
     pub(crate) due: bool,
     pub(crate) places: Vec<String>,
     pub(crate) edits: Vec<(Change, Instant)>,
-    /// 最後に始めた更新が、それより前の変更をすべて読むものであるときの、始めた時刻。
-    pub(crate) started: Option<Instant>,
     /// 索引が、いつまでの変更をすべて含むか。
     pub(crate) read: Option<Instant>,
     pub(crate) checked: Option<Instant>,
@@ -563,14 +561,12 @@ impl Engine {
 
     /// 削除と改名の反映。
     ///
-    /// `at` は変更を知った時刻とし、それより後に始めた更新で作った索引には反映しない。
+    /// `at` は変更を知った時刻とし、それより前の変更をすべて読んだ索引には反映しない。
     /// 更新の途中のときは、更新した索引にも反映する。
     /// 検索を待たせないように、時間のかかる処理は状態を占有せずに行う。
     pub fn change(&self, change: &Change, at: Instant) {
         for drive in &mut self.lock().drives {
-            if starts_with_drive(change.from(), &drive.name)
-                && drive.started.is_none_or(|started| at >= started)
-            {
+            if starts_with_drive(change.from(), &drive.name) {
                 drive.edits.push((change.clone(), at));
             }
         }
@@ -765,7 +761,6 @@ impl Drive {
             due: true,
             places: Vec::new(),
             edits: Vec::new(),
-            started: None,
             read: None,
             checked: None,
             fixed: false,
@@ -780,11 +775,6 @@ impl Drive {
         };
         drive.set_index(saved.index, history);
         drive
-    }
-
-    /// 最後に始めた更新の、索引への取り込みの記録。
-    pub(crate) fn mark_read(&mut self) {
-        self.read = self.started.or(self.read);
     }
 
     /// 索引の差し替え。
