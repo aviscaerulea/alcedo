@@ -931,6 +931,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn exc_4_idx_8_an_undo_reads_what_an_update_passed_over() {
+        let mut rig = Rig::new("passed", &[""]);
+        rig.put("a-1.txt");
+        rig.update();
+        let exclusion = Exclusion::Extension("bak".into());
+        rig.engine.exclude(&exclusion).unwrap();
+        rig.put("b-1.bak");
+        rig.update_on_time();
+        assert!(rig.engine.undo_exclusion().unwrap());
+        let drive = rig.engine.lock().drives[0].clone();
+        assert!(drive.wants_full && drive.due);
+        rig.update();
+        assert_eq!(rig.found("1"), ["a-1.txt", "b-1.bak"]);
+    }
+
+    #[test]
     fn exc_4_rereads_when_an_update_started_before_the_undo() {
         let folder = std::env::temp_dir().join(format!("alcedo-updater-{}", std::process::id()));
         let engine = Engine::open(&folder).unwrap();

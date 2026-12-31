@@ -409,13 +409,17 @@ impl Engine {
                 && drive.fixed
                 && !before.wants_full
                 && before.position != Position::default();
-            if is_followed || Arc::ptr_eq(&drive.index, &after) {
+            let is_same = Arc::ptr_eq(&drive.index, &after);
+            // ほかのドライブの変更の通知は 1 回しか受け取れず、除外中の更新が読み飛ばした分は戻らない。
+            let is_passed = !drive.fixed && drive.read != before.read;
+            if is_followed || is_same {
                 drive.index = before.index;
                 drive.position = before.position;
                 drive.read = before.read;
                 drive.opened = before.opened;
                 drive.due |= is_followed;
-            } else {
+            }
+            if !is_followed && (!is_same || is_passed) {
                 drive.wants_full = true;
                 drive.due = true;
             }
