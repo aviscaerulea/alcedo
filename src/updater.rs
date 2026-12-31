@@ -274,31 +274,28 @@ fn update_local(engine: &Engine, outside: &Outside, rules: &Rules, drives: &[Dri
     let mut waiting: Vec<(Drive, bool)> =
         drives.iter().map(|d| (d.clone(), d.wants_full)).collect();
     while !waiting.is_empty() {
-        match ask(engine, outside, rules, &waiting) {
-            Ok(again) => waiting = again,
-            Err(error) => {
-                for (drive, _) in &waiting {
-                    fail(engine, &drive.name, &error);
-                }
-                return;
+        if let Err(error) = ask(engine, outside, rules, &mut waiting) {
+            for (drive, _) in &waiting {
+                fail(engine, &drive.name, &error);
             }
+            return;
         }
     }
 }
 
 /// 索引役への 1 回の依頼。
 ///
-/// 全件の読み直しが要ると分かったドライブを返す。
+/// 成功か失敗を記録したドライブを `waiting` から除き、全件の読み直しが要ると分かったものを残す。
 fn ask(
     engine: &Engine,
     outside: &Outside,
     rules: &Rules,
-    drives: &[(Drive, bool)],
-) -> io::Result<Vec<(Drive, bool)>> {
+    waiting: &mut Vec<(Drive, bool)>,
+) -> io::Result<()> {
     let pipe = pipe::create(&outside.pipe)?;
     (outside.launch)()?;
     pipe::accept(&pipe, CONNECT_LIMIT)?;
-    let requests: Vec<Request> = drives
+    let requests: Vec<Request> = waiting
         .iter()
         .map(|(drive, full)| Request {
             drive: drive.name.as_bytes()[0],
@@ -312,8 +309,8 @@ fn ask(
     write_requests(&mut &pipe, &requests)?;
     let mut from = BufReader::with_capacity(1 << 20, &pipe);
     let scope = Scope::new(rules);
-    let mut again = Vec::new();
-    for (drive, _) in drives {
+    let mut at = 0;
+    while let Some((drive, full)) = waiting.get_mut(at) {
         match read_reply(&mut from)? {
             Reply::Failed(reason) => fail(engine, &drive.name, &io::Error::other(reason)),
             Reply::Full(position) => {
@@ -328,12 +325,17 @@ fn ask(
                         let index = *index;
                         succeed(engine, rules, &drive.name, Some(index), position, false)
                     }
-                    Merged::NeedsFull => again.push((drive.clone(), true)),
+                    Merged::NeedsFull => {
+                        *full = true;
+                        at += 1;
+                        continue;
+                    }
                 }
             }
         }
+        waiting.remove(at);
     }
-    Ok(again)
+    Ok(())
 }
 
 /// フォルダーの一覧をたどる、ほかのドライブの更新。
@@ -491,6 +493,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::engine::{Change, Exclusion, Found};
     use crate::journal::tests::{Place, place};
+    use crate::protocol::{read_requests, write_end, write_reply};
     use crate::settings::Settings;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -698,6 +701,38 @@ pub(crate) mod tests {
         let after = [reserved(None), reserved(Some(Index::default()))];
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!((before, after), (false, [true, true]));
+    }
+
+    #[test]
+    fn idx_5_a_broken_answer_fails_only_the_unfinished_drives() {
+        let work = std::env::temp_dir().join(format!("alcedo-broken-{}", std::process::id()));
+        let engine = sample(&work, &["a.txt"]);
+        let mut settings = engine.settings();
+        settings.rules.roots.push("Y:\\".into());
+        engine.apply(settings).unwrap();
+        let pipe = format!(r"\\.\pipe\alcedo-broken-{}", std::process::id());
+        let name = pipe.clone();
+        let outside = Outside {
+            pipe,
+            launch: Box::new(move || {
+                let name = name.clone();
+                std::thread::spawn(move || {
+                    let mut options = fs::OpenOptions::new();
+                    let mut to = options.read(true).write(true).open(name).unwrap();
+                    read_requests(&mut to).unwrap();
+                    write_reply(&mut to, &Reply::Full(Position::default())).unwrap();
+                    write_end(&mut to).unwrap();
+                });
+                Ok(())
+            }),
+            updated: Box::new(|_| ()),
+        };
+        let drives = engine.lock().drives.clone();
+        update_local(&engine, &outside, &engine.settings().rules, &drives);
+        let status = engine.status().into_iter();
+        let failed: Vec<(String, bool)> = status.map(|s| (s.drive, s.error.is_some())).collect();
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!(failed, [("X:".into(), false), ("Y:".into(), true)]);
     }
 
     /// 実物の NTFS のドライブにある作業用フォルダーと、その更新。
