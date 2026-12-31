@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import winreg
 from pathlib import Path
 
@@ -37,6 +38,7 @@ tasks = set()
 calls = []
 broken = []
 start = subprocess.Popen
+sleep = time.sleep
 run = subprocess.run
 elevate = target.elevate
 copy = target.shutil.copyfile
@@ -172,6 +174,7 @@ BUILT = root / "built"
 target.elevate = lambda action, *values: {"place": target.place, "clear": target.clear}[action](*values)
 subprocess.run = fake_run
 subprocess.Popen = fake_start
+time.sleep = lambda seconds: sleep(seconds / 10)
 PROGRAMS.mkdir()
 put("alcedo", BUILT)
 new = {"alcedo"}
@@ -258,13 +261,16 @@ try:
         sys.exit(f"NG INS-10：残したものの表示：{text}")
     if "alcedo.exe" in text:
         sys.exit(f"NG INS-10：導入したものを、残したものとして表示した：{text}")
-    (PROGRAMS / "alcedo" / "plugins").mkdir()
+    other = PROGRAMS / "alcedo" / "other.txt"
+    other.write_text("ほかのファイル", encoding="utf-8")
     text = printed(target.uninstall)
     check("INS-10：ほかのファイルがある取り外し", {"alcedo", "rapiq"}, set(), set(), False)
-    if "plugins" not in text or "memo.txt" not in text or "空のまま" in text:
+    if "other.txt" not in text or "memo.txt" not in text or "空のまま" in text:
         sys.exit(f"NG INS-10：残したものの表示：{text}")
-    target.shutil.rmtree(PROGRAMS)
-    PROGRAMS.mkdir()
+    memo.unlink()
+    other.unlink()
+    target.uninstall()
+    check("INS-10：残したものを消した後の取り外し", set(), set(), set(), False)
 
     put_rapiq(with_startup=True)
     held = start(HOLD, cwd=PROGRAMS / "rapiq", stdin=subprocess.PIPE, stdout=subprocess.PIPE)

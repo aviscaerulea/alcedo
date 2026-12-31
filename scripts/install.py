@@ -76,7 +76,7 @@ def elevate(action, *values):
 
 
 def retry(act):
-    """動いている索引役が終わるまでの、ファイル操作のやり直し"""
+    """動いている索引役や、一時的に開いているほかのプログラムが終わるまでの、ファイル操作のやり直し"""
     for _ in range(20):
         try:
             return act()
@@ -133,7 +133,7 @@ def remove(name):
         retry(lambda program=program: (folder / program).unlink(missing_ok=True))
     if folder.exists() and not any(folder.iterdir()):
         with contextlib.suppress(PermissionError):
-            folder.rmdir()
+            retry(folder.rmdir)
 
 
 def run(command):
