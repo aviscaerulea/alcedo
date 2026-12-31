@@ -227,6 +227,11 @@ class App:
         user.PostMessageW(self.bar, WM_HOTKEY, 1, 0)
         assert until(self.visible), "検索バーが現れない"
 
+    def reopen(self):
+        """閉じていれば表示"""
+        if not self.visible():
+            self.show()
+
     def type(self, text):
         """入力欄の文字の差し替え"""
         user.PostMessageW(self.edit, EM_SETSEL, 0, -1)
@@ -478,7 +483,7 @@ def scene_exclude():
 
 
 def scene_settings():
-    """EXC-5、EXC-6、SET-1、SET-2、SET-4：設定画面"""
+    """EXC-5、EXC-6、SET-1、SET-2、SET-4、SET-6、BAR-13：設定画面"""
     put("log/b.txt", "keep.txt")
     configure(folder_names=["log"])
     app = App().ready()
@@ -500,6 +505,21 @@ def scene_settings():
     assert until(lambda: "フォルダー名：log" in list_items(form.part(EXCLUSIONS))), "EXC-3: 開いている設定画面に出ない"
     app.control(ord("Z"), 0x1A)
     assert until(lambda: list_items(form.part(EXCLUSIONS)) == []), "EXC-4: 開いている設定画面に残る"
+    form.choose_kind(3)
+    assert until(lambda: "~$*" in form.text(COUNT)), "EXC-6: 書き方の例が出ない"
+    form.write(TEXT, "KEEP.*")
+    assert until(lambda: "1 件" in form.text(COUNT)), f"EXC-6: ファイル名で減る件数が出ない：{form.text(COUNT)}"
+    form.click(EXCLUSION_ADD)
+    form.click(SAVE)
+    assert saved()["rules"]["file_names"] == ["KEEP.*"] and list_items(form.part(EXCLUSIONS)) == ["ファイル名：KEEP.*"]
+    app.reopen()
+    app.finds("b.txt", ["log\\b.txt"])
+    app.finds("keep", [])
+    user.SendMessageW(form.part(EXCLUSIONS), LB_SETCURSEL, 0, None)
+    form.click(EXCLUSION_REMOVE)
+    form.click(SAVE)
+    app.reopen()
+    assert repeat(lambda: app.type("keep"), lambda: app.items() == [f"{TOP}\\keep.txt"]), "EXC-5: ファイル名の除外を外せない"
     form.choose_kind(2)
     form.write(TEXT, ".txt")
     assert until(lambda: "2 件" in form.text(COUNT)), f"EXC-6: 減る件数が出ない：{form.text(COUNT)}"
@@ -509,9 +529,13 @@ def scene_settings():
     form.click(SAVE)
     assert "数字" in form.text(MESSAGE) and saved()["rules"]["extensions"] == [], "SET-4: 範囲外の間隔を保存した"
     form.write(OTHER_INTERVAL, "30")
+    user.SendMessageW(form.part(44), CB_SETCURSEL, 1, None)
     form.click(STARTUP)
     form.click(SAVE)
+    assert saved()["monitor"] == "primary", "BAR-13: モニタの選択を保存しない"
     assert saved()["other_interval"] == 30 and saved()["rules"]["extensions"] == ["txt"]
+    app.reopen()
+    app.finds("log", ["log"])
     app.type("keep")
     assert until(lambda: app.items() == []), "SET-2: 保存しても反映しない"
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN) as key:
@@ -522,6 +546,12 @@ def scene_settings():
         assert NAME not in [winreg.EnumValue(key, at)[0] for at in range(winreg.QueryInfoKey(key)[1])]
     form.close()
     app.tray.act(WM_CONTEXTMENU)
+    popup = lambda: user.FindWindowExW(None, None, "#32768", None)
+    assert until(lambda: user.IsWindowVisible(W.HWND(popup()))), "メニューが現れない"
+    top = C.create_unicode_buffer(100)
+    user.GetMenuStringW(W.HMENU(user.SendMessageW(popup(), 0x1E1, 0, None)), 0, top, 100, 0x400)
+    version = tomllib.loads((EXE.parents[2] / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    assert top.value == f"rapiq v{version}(&V)", f"SET-6: 最上段にバージョンがない：{top.value}"
     app.choose("Q")
     assert app.exited() and NIM_DELETE in app.tray.calls, "メニューから終了できない"
 

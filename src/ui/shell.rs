@@ -101,8 +101,18 @@ pub fn open(found: &Found) -> io::Result<()> {
             .map(|(parent, _)| format!("{parent}\\")),
         _ => None,
     };
-    let target = wide(&target);
-    let folder = folder.as_deref().map(wide);
+    execute(&target, folder.as_deref())
+}
+
+/// ウェブページを、既定のブラウザで開く処理。
+pub fn open_page(url: &str) -> io::Result<()> {
+    execute(url, None)
+}
+
+/// Windows に登録されたアプリでの実行。
+fn execute(target: &str, folder: Option<&str>) -> io::Result<()> {
+    let target = wide(target);
+    let folder = folder.map(wide);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,

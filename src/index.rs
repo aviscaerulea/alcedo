@@ -133,8 +133,12 @@ impl Index {
 
     /// 除外を足したときに減る件数。
     ///
-    /// `folder` は除外するフォルダーかを番号で判定する関数、`extension` は除外する拡張子とする。
-    pub fn count_removed(&self, folder: impl Fn(u32) -> bool, extension: Option<&str>) -> usize {
+    /// `folder` は除外するフォルダーかを番号で判定する関数、`file` は除外するファイルかを正規化した名前で判定する関数とする。
+    pub fn count_removed(
+        &self,
+        folder: impl Fn(u32) -> bool,
+        file: impl Fn(&str) -> bool,
+    ) -> usize {
         let folders = self.folder_count as usize;
         let mut removed = vec![false; folders];
         for id in 0..folders {
@@ -143,10 +147,7 @@ impl Index {
         }
         let files = (folders..self.len())
             .filter(|&id| {
-                removed[self.parents[id] as usize]
-                    || extension.is_some_and(|e| {
-                        crate::scope::extension(self.normalized_name(id as u32)) == Some(e)
-                    })
+                removed[self.parents[id] as usize] || file(self.normalized_name(id as u32))
             })
             .count();
         removed.iter().filter(|&&r| r).count() + files

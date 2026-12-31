@@ -15,6 +15,8 @@ pub struct Rules {
     pub folder_paths: Vec<String>,
     /// 除外する拡張子（先頭の `.` は付けても付けなくてもよい）。
     pub extensions: Vec<String>,
+    /// 除外するファイル名（`*` は、どんな文字の並びにも当てはまる）。
+    pub file_names: Vec<String>,
 }
 
 /// フォルダーの扱い。
@@ -41,6 +43,7 @@ pub struct Scope {
     nodes: Vec<Node>,
     folder_names: HashSet<String>,
     extensions: HashSet<String>,
+    file_names: Vec<String>,
 }
 
 impl Scope {
@@ -57,6 +60,11 @@ impl Scope {
                 .extensions
                 .iter()
                 .map(|e| normalize(e.trim().trim_start_matches('.')).into_owned())
+                .collect(),
+            file_names: rules
+                .file_names
+                .iter()
+                .map(|n| normalize(n.trim()).into_owned())
                 .collect(),
         };
         for path in &rules.roots {
@@ -135,7 +143,29 @@ impl Scope {
     pub fn keeps_file(&self, parent: Folder, name: &str) -> bool {
         matches!(parent, Folder::Inside(_))
             && extension(name).is_none_or(|e| !self.extensions.contains(e))
+            && !self.file_names.iter().any(|p| matches_name(p, name))
     }
+}
+
+/// ファイル名が、`*` を含む指定に当たるかの判定。
+///
+/// どちらも正規化した文字列とする。
+pub fn matches_name(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    let Some(last) = parts.next_back() else {
+        return rest.is_empty();
+    };
+    for part in parts {
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    rest.ends_with(last)
 }
 
 /// ファイル名の拡張子。
@@ -172,6 +202,7 @@ mod tests {
             folder_names: list(&["node_modules"]),
             folder_paths: list(&["C:\\Windows"]),
             extensions: list(&[".TMP", "obj"]),
+            ..Rules::default()
         });
         assert_eq!(walk(&scope, "C:\\Windows\\System32"), Folder::Dropped);
         assert!(matches!(walk(&scope, "D:\\Windows"), Folder::Inside(_)));
@@ -181,6 +212,37 @@ mod tests {
         assert!(!scope.keeps_file(folder, "a.obj"));
         assert!(scope.keeps_file(folder, "obj"));
         assert!(scope.keeps_file(folder, ".tmp"));
+    }
+
+    #[test]
+    fn exc_1_drops_file_names() {
+        let scope = Scope::new(&Rules {
+            roots: list(&["D:\\"]),
+            file_names: list(&["~$*", ".~lock.*#", "Thumbs.db", "*.js.map"]),
+            ..Rules::default()
+        });
+        let folder = walk(&scope, "D:\\資料");
+        let keeps = |name: &str| scope.keeps_file(folder, &normalize(name));
+        for name in ["~$報告.docx", ".~lock.表.ods#", "thumbs.DB", "app.JS.map"] {
+            assert!(!keeps(name), "{name}");
+        }
+        for name in [
+            "報告~$.docx",
+            ".~lock.表.ods",
+            "Thumbs.db.txt",
+            "my-Thumbs.db",
+            "js.map",
+        ] {
+            assert!(keeps(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn exc_1_a_star_stands_for_any_text() {
+        assert!(matches_name("a*b*c", "abc") && matches_name("a*b*c", "a-b-b-c"));
+        assert!(matches_name("*", "") && matches_name("ab*", "ab"));
+        assert!(!matches_name("a*b*c", "acb") && !matches_name("ab*ba", "aba"));
+        assert!(!matches_name("ab", "abc"));
     }
 
     #[test]

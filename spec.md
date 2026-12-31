@@ -11,7 +11,7 @@ rapiq は、Windows に常駐し、ショートカットキーで開く検索バ
 ### 検索バー
 
 - BAR-1：利用者がショートカットキーを押したとき、rapiq は 100 ミリ秒以内に、空の検索バーを表示する
-  - 位置は、マウスカーソルのある画面の、中央より少し上とする
+  - 位置は、設定したモニタ（BAR-13）の、中央より少し上とする
 - BAR-2：利用者が文字を入力したとき、rapiq は 50 ミリ秒以内に、結果を検索バーの下に表示する
 - BAR-3：次のどれかがあったとき、rapiq は検索バーを閉じる
   - 利用者が `Esc` を押した
@@ -27,6 +27,7 @@ rapiq は、Windows に常駐し、ショートカットキーで開く検索バ
 - BAR-10：rapiq は、結果どうしの間に、設定した広さの隙間を空ける
 - BAR-11：入力で結果が変わったとき、rapiq は空白の行を途中に見せずに、次の結果へ描き替える
 - BAR-12：ほぼ同時に複数の起動があったとき、rapiq は 1 つだけを常駐させ、ほかは BAR-7 の動作をして終わる
+- BAR-13：検索バーを開くとき、rapiq は設定したモニタ（マウスのあるモニタ、プライマリモニタ）に検索バーを表示する
 
 結果の続きは、200 件までスクロールで見せる。
 50 ミリ秒の目標は、索引が約 140 万件で、PC に余力があるときの値とする。
@@ -68,8 +69,8 @@ rapiq は、Windows に常駐し、ショートカットキーで開く検索バ
 
 ### 画面の色
 
-- LOK-1：rapiq は、検索バーと設定画面を、設定した色（Windows に合わせる、ライト、ダーク）で表示する
-- LOK-2：Windows に合わせる設定の間、Windows の色が変わったとき、rapiq は開いている画面の色を変える
+- LOK-1：rapiq は、検索バーと設定画面を、設定した色（システムに合わせる、ライト、ダーク）で表示する
+- LOK-2：システムに合わせる設定の間、Windows の色が変わったとき、rapiq は開いている画面の色を変える
 
 右クリックなどで出るメニューの色は、Windows の標準のままとする。
 
@@ -114,7 +115,8 @@ IDX-3 により、rapiq は検索でも更新でも、Google ドライブのフ�
 ### 除外
 
 - EXC-1：rapiq は、除外に登録したものに当たるファイルとフォルダーを、結果に出さない
-  - 登録できるのは、フォルダー名、フォルダーのパス、拡張子とする
+  - 登録できるのは、フォルダー名、フォルダーのパス、拡張子、ファイル名とする
+  - ファイル名の `*` は、どんな文字の並びにも当てはまる（例：`~$*` は `~$` で始まるファイル）
 - EXC-2：操作のメニュー（ACT-1）を表示するとき、rapiq は除外の候補を、減る件数を添えて並べる
   - 候補は、そのフォルダー、同じ名前のすべてのフォルダー、同じ拡張子とする
 - EXC-3：利用者が除外を追加したとき、rapiq は当たるものをすぐに結果から消す
@@ -122,6 +124,9 @@ IDX-3 により、rapiq は検索でも更新でも、Google ドライブのフ�
 - EXC-5：利用者が設定画面で除外を外して保存したとき、rapiq は索引の更新をすぐに始める
 - EXC-6：利用者が設定画面で除外を入力したとき、rapiq は追加すると減る件数を表示する
 - EXC-7：検索する場所の中のフォルダーを除外しているとき、rapiq はその場所の残りだけを検索する
+- EXC-8：設定がまだないとき、rapiq は Office と開発ツールが作る不要なものを、除外の初期値に加える
+  - 対象の言語は、JavaScript、Python、Java、Go、C、C++、Rust とする
+  - `build`、`bin`、`vendor`、`Debug`、`Release` は、自分で作ったものを置くことがあるため加えない
 
 スタートメニューのアプリは除外しない。
 
@@ -148,19 +153,28 @@ Google ドライブは、ドライブ文字でなくボリュームの名前か�
 - SET-3：ほかのアプリがショートカットキーを使っている場合、rapiq はその旨を通知し、設定画面を開く
 - SET-4：更新の間隔が 1〜1440 分の範囲にない場合、rapiq は保存せずに、範囲を設定画面に表示する
 - SET-5：見せる件数が 3〜30、隙間が 0〜40 の範囲にない場合、rapiq は保存せずに、範囲を設定画面に表示する
+- SET-6：通知領域のメニューを開いたとき、rapiq は最上段に rapiq のバージョンを表示する
+- SET-7：利用者がメニューのバージョンを選んだとき、rapiq は GitHub の rapiq のページを開く
 
 | 項目 | 初期値 |
 | --- | --- |
 | 検索する場所 | `C:\`、`D:\`、Google ドライブのマイドライブ |
-| 除外するフォルダー名 | `node_modules`、`.git`、`.svn`、`$RECYCLE.BIN`、`System Volume Information`、`__pycache__`、`.venv`、`AppData`、`target`、`out`、`dist`、`obj` |
-| 除外するパス | `C:\Windows`、`C:\ProgramData`、`D:\cache`、`D:\caches` |
-| 除外する拡張子 | `pyc`、`pyi`、`obj`、`pdb`、`tmp`、`manifest`、`mui`、`cat` |
+| 除外するフォルダー名（全般） | `.git`、`.svn`、`$RECYCLE.BIN`、`System Volume Information`、`AppData`、`target`、`out`、`dist`、`obj` |
+| 除外するフォルダー名（JavaScript） | `node_modules`、`bower_components`、`.pnpm-store`、`.next`、`.nuxt`、`.svelte-kit`、`.parcel-cache`、`.turbo` |
+| 除外するフォルダー名（Python、uv） | `__pycache__`、`.venv`、`venv`、`site-packages`、`.eggs`、`.tox`、`.nox`、`.mypy_cache`、`.pytest_cache`、`.ruff_cache`、`.ipynb_checkpoints` |
+| 除外するフォルダー名（Java、Rust、C、C++） | `.gradle`、`.m2`、`.rustup`、`.vs`、`CMakeFiles` |
+| 除外するパス | `C:\Windows`、`C:\ProgramData`、`D:\cache`、`D:\caches`、利用者のフォルダーの `go\pkg\mod`、`.cargo\registry`、`.cargo\git` |
+| 除外する拡張子（全般） | `tmp`、`manifest`、`mui`、`cat` |
+| 除外する拡張子（開発） | `pyc`、`pyo`、`pyi`、`class`、`obj`、`o`、`pdb`、`idb`、`ilk`、`iobj`、`ipdb`、`pch`、`gch`、`exp`、`tlog`、`lastbuildstate`、`suo`、`rlib`、`rmeta`、`tsbuildinfo` |
+| 除外する拡張子（Office） | `wbk`、`xlk`、`laccdb`、`ldb` |
+| 除外するファイル名 | `~$*`、`.~lock.*#`、`Thumbs.db`、`desktop.ini`、`.DS_Store`、`*.js.map`、`*.css.map` |
 | 固定ドライブの更新の間隔 | 20 分 |
 | ほかのドライブの更新の間隔 | 60 分 |
 | スクロールせずに見せる結果の件数 | 10 件 |
 | 結果どうしの隙間の広さ | 10px（拡大率 100% での値） |
 | ショートカットキー | `Alt + Space` |
-| 画面の色 | Windows に合わせる |
+| 画面の色 | システムに合わせる |
+| 検索バーを出すモニタ | マウスのあるモニタ |
 | 結果を操作した後の検索バー | 閉じる |
 | ほかの窓に移ったら検索バーを閉じる | 閉じる |
 

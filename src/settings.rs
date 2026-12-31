@@ -59,6 +59,27 @@ pub enum Color {
     Dark,
 }
 
+/// 検索バーを出すモニタ。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Monitor {
+    /// マウスポインターのあるモニタ。
+    #[default]
+    Pointer,
+    /// プライマリモニタ。
+    Primary,
+}
+
+impl Monitor {
+    /// 検索バーを出すモニタに含まれる座標。`pointer` はマウスポインターの座標とする。
+    pub fn point(self, pointer: (i32, i32)) -> (i32, i32) {
+        match self {
+            Monitor::Pointer => pointer,
+            Monitor::Primary => (0, 0),
+        }
+    }
+}
+
 /// 設定のすべての項目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -79,6 +100,8 @@ pub struct Settings {
     pub row_gap: u32,
     /// 画面の配色。
     pub color: Color,
+    /// 検索バーを出すモニタ。
+    pub monitor: Monitor,
     /// 検索バーを開くキー。
     pub hotkey: Hotkey,
 }
@@ -100,12 +123,33 @@ impl Default for Settings {
                 roots: list(&["C:\\", "D:\\", "G:\\マイドライブ"]),
                 folder_names: list(&[
                     "node_modules",
+                    "bower_components",
+                    ".pnpm-store",
+                    ".next",
+                    ".nuxt",
+                    ".svelte-kit",
+                    ".parcel-cache",
+                    ".turbo",
                     ".git",
                     ".svn",
                     "$RECYCLE.BIN",
                     "System Volume Information",
                     "__pycache__",
                     ".venv",
+                    "venv",
+                    "site-packages",
+                    ".eggs",
+                    ".tox",
+                    ".nox",
+                    ".mypy_cache",
+                    ".pytest_cache",
+                    ".ruff_cache",
+                    ".ipynb_checkpoints",
+                    ".gradle",
+                    ".m2",
+                    ".rustup",
+                    ".vs",
+                    "CMakeFiles",
                     "AppData",
                     "target",
                     "out",
@@ -113,7 +157,45 @@ impl Default for Settings {
                     "obj",
                 ]),
                 folder_paths: list(&["C:\\Windows", "C:\\ProgramData", "D:\\cache", "D:\\caches"]),
-                extensions: list(&["pyc", "pyi", "obj", "pdb", "tmp", "manifest", "mui", "cat"]),
+                extensions: list(&[
+                    "pyc",
+                    "pyo",
+                    "pyi",
+                    "class",
+                    "obj",
+                    "o",
+                    "pdb",
+                    "idb",
+                    "ilk",
+                    "iobj",
+                    "ipdb",
+                    "pch",
+                    "gch",
+                    "exp",
+                    "tlog",
+                    "lastbuildstate",
+                    "suo",
+                    "rlib",
+                    "rmeta",
+                    "tsbuildinfo",
+                    "wbk",
+                    "xlk",
+                    "laccdb",
+                    "ldb",
+                    "tmp",
+                    "manifest",
+                    "mui",
+                    "cat",
+                ]),
+                file_names: list(&[
+                    "~$*",
+                    ".~lock.*#",
+                    "Thumbs.db",
+                    "desktop.ini",
+                    ".DS_Store",
+                    "*.js.map",
+                    "*.css.map",
+                ]),
             },
             local_interval: 20,
             other_interval: 60,
@@ -122,6 +204,7 @@ impl Default for Settings {
             visible_rows: 10,
             row_gap: 10,
             color: Color::default(),
+            monitor: Monitor::default(),
             hotkey: Hotkey {
                 modifiers: 1,
                 key: 0x20,
@@ -133,12 +216,17 @@ impl Default for Settings {
 impl Settings {
     /// 初めて起動したときの設定。
     ///
-    /// `google` は見つけた Google ドライブのドライブ名（例：`G:`）とする。
-    pub fn initial(google: Option<&str>) -> Self {
+    /// `google` は見つけた Google ドライブのドライブ名（例：`G:`）、`home` は利用者のフォルダーとする。
+    pub fn initial(google: Option<&str>, home: Option<&str>) -> Self {
         let mut settings = Settings::default();
         if let Some(drive) = google {
             settings.rules.roots.pop();
             settings.rules.roots.push(format!("{drive}\\{MY_DRIVE}"));
+        }
+        if let Some(home) = home {
+            let places = ["go\\pkg\\mod", ".cargo\\registry", ".cargo\\git"];
+            let paths = places.map(|place| format!("{home}\\{place}"));
+            settings.rules.folder_paths.extend(paths);
         }
         settings
     }
@@ -171,12 +259,61 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::normalize::normalize;
+    use crate::scope::{Folder, Scope};
 
     #[test]
     fn ggl_5_starts_with_the_mounted_google_drive() {
-        let roots = |google| Settings::initial(google).rules.roots;
+        let roots = |google| Settings::initial(google, None).rules.roots;
         assert_eq!(roots(Some("H:")), ["C:\\", "D:\\", "H:\\マイドライブ"]);
         assert_eq!(roots(None), ["C:\\", "D:\\", "G:\\マイドライブ"]);
+    }
+
+    #[test]
+    fn exc_8_starts_without_leftovers_of_apps_and_languages() {
+        let scope = Scope::new(&Settings::initial(None, Some("C:\\Users\\me")).rules);
+        for path in [
+            "D:\\app\\node_modules",
+            "D:\\app\\.next",
+            "C:\\Python\\Lib\\site-packages",
+            "D:\\app\\.ruff_cache",
+            "D:\\app\\.gradle",
+            "D:\\app\\CMakeFiles",
+            "D:\\app\\target",
+            "C:\\Users\\me\\.rustup",
+            "C:\\Users\\me\\.cargo\\registry",
+            "C:\\Users\\me\\go\\pkg\\mod",
+        ] {
+            assert_eq!(scope.place(path), Folder::Dropped, "{path}");
+        }
+        for path in [
+            "C:\\Users\\me\\.cargo\\bin",
+            "D:\\app\\build",
+            "D:\\app\\bin",
+        ] {
+            assert!(matches!(scope.place(path), Folder::Inside(_)), "{path}");
+        }
+        let keeps = |name: &str| scope.keeps_file(scope.place("D:\\資料"), &normalize(name));
+        for name in [
+            "~$報告.docx",
+            "報告.wbk",
+            "Thumbs.db",
+            "A.class",
+            "a.o",
+            "a.rlib",
+        ] {
+            assert!(!keeps(name), "{name}");
+        }
+        for name in ["報告.docx", "A.java", "a.bak", "a.lib", "地図.map"] {
+            assert!(keeps(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn bar_13_opens_on_the_chosen_monitor() {
+        assert_eq!(Monitor::Pointer.point((-1500, 300)), (-1500, 300));
+        assert_eq!(Monitor::Primary.point((-1500, 300)), (0, 0));
+        assert_eq!(Settings::default().monitor, Monitor::Pointer);
     }
 
     #[test]

@@ -7,7 +7,7 @@ pub use crate::merge::Change;
 use crate::merge::{edit, narrow};
 use crate::normalize::normalize;
 use crate::protocol::Position;
-use crate::scope::{Folder, Rules, Scope, extension};
+use crate::scope::{self, Folder, Rules, Scope, extension, matches_name};
 use crate::search::{Query, search};
 use crate::settings::Settings;
 use crate::store::{self, Saved};
@@ -72,6 +72,8 @@ pub enum Exclusion {
     Name(String),
     /// 拡張子。
     Extension(String),
+    /// ファイル名（`*` は、どんな文字の並びにも当てはまる）。
+    File(String),
 }
 
 /// ドライブの索引の状態。
@@ -137,7 +139,8 @@ impl Engine {
         let settings = if path.exists() {
             Settings::load(&path)?
         } else {
-            Settings::initial(google::find().as_deref())
+            let home = std::env::var("USERPROFILE").ok();
+            Settings::initial(google::find().as_deref(), home.as_deref())
         };
         let history = History::load(&folder.join("history.toml"));
         let drives = drive_names(&settings.rules)
@@ -319,17 +322,21 @@ impl Engine {
         let count = |index: &Index| match exclusion {
             Exclusion::Path(path) => match index.locate(&[path]).first() {
                 Some(&(_, target)) if index.is_folder(target) => {
-                    index.count_removed(|id| id == target, None)
+                    index.count_removed(|id| id == target, |_| false)
                 }
                 _ => 0,
             },
             Exclusion::Name(name) => {
                 let name = normalize(name.trim());
-                index.count_removed(|id| index.normalized_name(id) == name, None)
+                index.count_removed(|id| index.normalized_name(id) == name, |_| false)
             }
             Exclusion::Extension(extension) => {
                 let extension = normalize(extension.trim().trim_start_matches('.'));
-                index.count_removed(|_| false, Some(&extension))
+                index.count_removed(|_| false, |name| scope::extension(name) == Some(&extension))
+            }
+            Exclusion::File(pattern) => {
+                let pattern = normalize(pattern.trim());
+                index.count_removed(|_| false, |name| matches_name(&pattern, name))
             }
         };
         indexes.iter().map(|index| count(index)).sum()
@@ -345,6 +352,7 @@ impl Engine {
             Exclusion::Path(path) => (&mut settings.rules.folder_paths, path),
             Exclusion::Name(name) => (&mut settings.rules.folder_names, name),
             Exclusion::Extension(extension) => (&mut settings.rules.extensions, extension),
+            Exclusion::File(pattern) => (&mut settings.rules.file_names, pattern),
         };
         list.push(text.clone());
         settings.save(&self.settings_path())?;
@@ -720,6 +728,7 @@ pub(crate) fn widens(old: &Rules, new: &Rules) -> bool {
         || missing(&old.folder_names, &new.folder_names)
         || missing(&old.folder_paths, &new.folder_paths)
         || missing(&old.extensions, &new.extensions)
+        || missing(&old.file_names, &new.file_names)
 }
 
 /// ドライブの索引を保存するファイル。
@@ -947,6 +956,21 @@ mod tests {
         engine.apply(settings).unwrap();
         let state = engine.lock();
         assert!(state.drives[0].due && state.drives[0].wants_full);
+    }
+
+    #[test]
+    fn exc_3_exc_5_exc_6_file_names_work_like_the_others() {
+        let (engine, _place) = engine("file-name");
+        let exclusion = Exclusion::File("B.*".into());
+        assert_eq!(engine.count(&exclusion), names(&engine, "b.bak").len());
+        assert!(engine.count(&exclusion) > 0);
+        engine.exclude(&exclusion).unwrap();
+        assert!(names(&engine, "b.bak").is_empty());
+        engine.lock().drives[0].due = false;
+        let mut settings = engine.settings();
+        settings.rules.file_names.clear();
+        engine.apply(settings).unwrap();
+        assert!(engine.lock().drives[0].due);
     }
 
     #[test]

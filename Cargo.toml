@@ -2,6 +2,7 @@
 name = "rapiq"
 version = "1.0.0"
 edition = "2024"
+repository = "https://github.com/aviscaerulea/rapiq"
 publish = false
 
 [profile.release]

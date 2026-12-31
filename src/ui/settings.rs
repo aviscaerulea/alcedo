@@ -9,8 +9,8 @@ use rapiq::engine::{Exclusion, Status};
 use rapiq::google::{self, Choice};
 use rapiq::scope::Rules;
 use rapiq::settings::{
-    CloseAfter, Color, FEWEST_ROWS, Hotkey, LONGEST_INTERVAL, MOST_ROWS, SHORTEST_INTERVAL,
-    Settings, WIDEST_GAP,
+    CloseAfter, Color, FEWEST_ROWS, Hotkey, LONGEST_INTERVAL, MOST_ROWS, Monitor,
+    SHORTEST_INTERVAL, Settings, WIDEST_GAP,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::RangeInclusive;
@@ -56,15 +56,21 @@ const ROW_GAP: i32 = 36;
 const COLOR: i32 = 37;
 const CLOSE_AFTER: i32 = 38;
 const CLOSE_ON_BLUR: i32 = 39;
+const MONITOR: i32 = 44;
 const LABEL: i32 = -1;
 
 const KIND_NAME: usize = 0;
 const KIND_PATH: usize = 1;
+const KIND_FILE: usize = 3;
 
 const COLORS: [(Color, &str); 3] = [
-    (Color::System, "Windows に合わせる"),
+    (Color::System, "システムに合わせる"),
     (Color::Light, "ライト"),
     (Color::Dark, "ダーク"),
+];
+const MONITORS: [(Monitor, &str); 2] = [
+    (Monitor::Pointer, "マウスのあるモニタ"),
+    (Monitor::Primary, "プライマリモニタ"),
 ];
 const CLOSES: [(CloseAfter, &str); 3] = [
     (CloseAfter::Any, "閉じる"),
@@ -226,7 +232,8 @@ impl Form {
                 hotkey: Cell::new(settings.hotkey),
             });
             OPEN.set(Some(form.clone()));
-            for name in ["フォルダー名", "フォルダーのパス", "拡張子"] {
+            for name in ["フォルダー名", "フォルダーのパス", "拡張子", "ファイル名"]
+            {
                 form.send(KIND, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
             }
             form.send(KIND, CB_SETCURSEL, KIND_NAME, 0);
@@ -236,6 +243,7 @@ impl Form {
             form.set_text(ROW_GAP, &settings.row_gap.to_string());
             form.set_text(HOTKEY, &hotkey_text(settings.hotkey));
             form.offer(COLOR, &COLORS, settings.color);
+            form.offer(MONITOR, &MONITORS, settings.monitor);
             form.offer(CLOSE_AFTER, &CLOSES, settings.close_after);
             form.send(
                 CLOSE_ON_BLUR,
@@ -393,6 +401,7 @@ impl Form {
             Exclusion::Extension(extension) => {
                 format!("拡張子：.{}", extension.trim_start_matches('.'))
             }
+            Exclusion::File(pattern) => format!("ファイル名：{pattern}"),
         };
         self.fill(EXCLUSIONS, self.exclusions.borrow().iter().map(line));
     }
@@ -424,6 +433,7 @@ impl Form {
         match self.send(KIND, CB_GETCURSEL, 0, 0) as usize {
             KIND_NAME => Some(Exclusion::Name(text.to_owned())),
             KIND_PATH => Some(Exclusion::Path(text.to_owned())),
+            KIND_FILE => Some(Exclusion::File(text.to_owned())),
             _ => Some(Exclusion::Extension(
                 text.trim_start_matches('.').to_owned(),
             )),
@@ -437,6 +447,9 @@ impl Form {
                 "追加すると {} 件減ります。",
                 grouped(self.bar.engine().count(&typed))
             ),
+            None if self.send(KIND, CB_GETCURSEL, 0, 0) as usize == KIND_FILE => {
+                "例：~$*（* はどんな文字にも当てはまる）".to_owned()
+            }
             None => String::new(),
         };
         self.set_text(COUNT, &text);
@@ -448,6 +461,9 @@ impl Form {
         let problem = match &typed {
             Exclusion::Name(name) if name.contains('\\') => {
                 Some("フォルダー名に「\\」は使えません。")
+            }
+            Exclusion::File(pattern) if pattern.contains('\\') => {
+                Some("ファイル名に「\\」は使えません。")
             }
             Exclusion::Path(path) if !is_full_path(path) => {
                 Some("パスは「C:\\Users」のように、ドライブから書いてください。")
@@ -562,11 +578,13 @@ impl Form {
         rules.folder_names.clear();
         rules.folder_paths.clear();
         rules.extensions.clear();
+        rules.file_names.clear();
         for exclusion in &*self.exclusions.borrow() {
             match exclusion.clone() {
                 Exclusion::Name(name) => rules.folder_names.push(name),
                 Exclusion::Path(path) => rules.folder_paths.push(path),
                 Exclusion::Extension(extension) => rules.extensions.push(extension),
+                Exclusion::File(pattern) => rules.file_names.push(pattern),
             }
         }
     }
@@ -595,6 +613,7 @@ impl Form {
             visible_rows,
             row_gap,
             color: self.chosen(COLOR, &COLORS),
+            monitor: self.chosen(MONITOR, &MONITORS),
             close_after: self.chosen(CLOSE_AFTER, &CLOSES),
             close_on_blur: self.send(CLOSE_ON_BLUR, BM_GETCHECK, 0, 0) == 1,
             hotkey: self.hotkey.get(),
@@ -782,24 +801,26 @@ fn parts() -> Vec<Part> {
         (edit, "", HOTKEY, KEY, 750, 166, 170, 27),
         (label, "画面の色", LABEL, 0, 556, 206, 190, 22),
         (combo, "", COLOR, CHOICE, 750, 202, 170, 160),
+        (label, "検索バーを出すモニタ", LABEL, 0, 556, 242, 190, 22),
+        (combo, "", MONITOR, CHOICE, 750, 238, 170, 160),
         (
             label,
             "結果を操作した後の検索バー",
             LABEL,
             0,
             556,
-            242,
+            278,
             190,
             22,
         ),
-        (combo, "", CLOSE_AFTER, CHOICE, 750, 238, 170, 160),
+        (combo, "", CLOSE_AFTER, CHOICE, 750, 274, 170, 160),
         (
             button,
             "ほかの窓に移ったら検索バーを閉じる(&F)",
             CLOSE_ON_BLUR,
             CHECK,
             556,
-            280,
+            316,
             364,
             26,
         ),
@@ -809,7 +830,7 @@ fn parts() -> Vec<Part> {
             STARTUP,
             CHECK,
             556,
-            312,
+            348,
             364,
             26,
         ),
@@ -891,6 +912,7 @@ fn exclusions(rules: &Rules) -> Vec<Exclusion> {
     names
         .chain(paths)
         .chain(rules.extensions.iter().cloned().map(Exclusion::Extension))
+        .chain(rules.file_names.iter().cloned().map(Exclusion::File))
         .collect()
 }
 

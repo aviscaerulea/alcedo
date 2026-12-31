@@ -122,6 +122,7 @@ fn fingerprint(rules: &Rules) -> u64 {
         &rules.folder_names,
         &rules.folder_paths,
         &rules.extensions,
+        &rules.file_names,
     ] {
         for text in list {
             sum = add(sum, text.as_bytes());

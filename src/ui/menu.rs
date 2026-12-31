@@ -108,6 +108,7 @@ fn exclusion_text(number: usize, (choice, count): &(Exclusion, usize)) -> String
             format!("「{}」という名前のフォルダーをすべて除外", shown(name))
         }
         Exclusion::Extension(extension) => format!("拡張子「.{}」をすべて除外", shown(extension)),
+        Exclusion::File(pattern) => format!("ファイル名「{}」をすべて除外", shown(pattern)),
     };
     format!("&{number} {text}\t-{count} 件")
 }

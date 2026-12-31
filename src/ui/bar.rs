@@ -65,6 +65,8 @@ const GLYPH_FONT: i32 = 20;
 
 const MENU_SETTINGS: usize = 1;
 const MENU_QUIT: usize = 2;
+const MENU_VERSION: usize = 3;
+const PAGE: &str = env!("CARGO_PKG_REPOSITORY");
 
 /// 検索の依頼。
 struct Request {
@@ -353,7 +355,8 @@ impl Bar {
         unsafe {
             let mut cursor = POINT::default();
             let _ = GetCursorPos(&mut cursor);
-            let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
+            let (x, y) = settings.monitor.point((cursor.x, cursor.y));
+            let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTOPRIMARY);
             let mut info = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
                 ..Default::default()
@@ -827,6 +830,12 @@ impl Bar {
         opens: bool,
         work: impl FnOnce() -> std::result::Result<(), String> + Send + 'static,
     ) {
+        self.start(work);
+        self.finish(opens);
+    }
+
+    /// 別のスレッドでの処理の開始。
+    fn start(&self, work: impl FnOnce() -> std::result::Result<(), String> + Send + 'static) {
         // SAFETY: 前面に出る権利をほかのアプリへ譲るだけで、ポインタを渡さない。
         let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
         let target = self.target();
@@ -836,7 +845,6 @@ impl Bar {
                 target.send(WM_WARN, text);
             }
         });
-        self.finish(opens);
     }
 
     /// 結果を操作した後の処理。設定に従って閉じたとき `true` を返す。
@@ -1042,6 +1050,9 @@ impl Bar {
         // SAFETY: 作ったメニューはここで破棄し、ほかは自分のウィンドウと定数だけを渡す。
         let chosen = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
+            let version = wide(concat!("rapiq v", env!("CARGO_PKG_VERSION"), "(&V)"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_VERSION, PCWSTR(version.as_ptr()));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("設定(&S)"));
             let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("rapiq を終了(&Q)"));
             let mut at = POINT::default();
@@ -1063,6 +1074,9 @@ impl Bar {
         match chosen as usize {
             MENU_SETTINGS => settings::open(self),
             MENU_QUIT => self.quit(),
+            MENU_VERSION => self.start(|| {
+                shell::open_page(PAGE).map_err(|e| format!("「{PAGE}」を開けません：{e}"))
+            }),
             _ => {}
         }
     }
