@@ -667,6 +667,8 @@ impl Engine {
     /// 更新した索引の取り込み。
     ///
     /// `rules` は更新を始めたときの指定で、途中で変わっていれば今の指定に合わせる。
+    /// `is_new` は、`index` が読み直したものかどうかとする。
+    /// 読み直していない間に対象が増える指定へ変わった場合は、増えたものを消さないように、今の索引を保つ。
     /// `record` は、索引に合わせたドライブの状態の書き換えとし、今の指定を渡す。
     /// 間に除外の取り消しが入ると索引と状態が食い違うため、索引の差し替えと同じ占有の中で呼ぶ。
     /// 検索を待たせないように、時間のかかる処理は状態を占有せずに行う。
@@ -674,6 +676,7 @@ impl Engine {
         &self,
         name: &str,
         index: impl Into<Arc<Index>>,
+        is_new: bool,
         rules: &Rules,
         record: impl FnOnce(&mut Drive, &Rules),
     ) {
@@ -690,7 +693,8 @@ impl Engine {
                 let Some(drive) = drives.iter_mut().find(|d| d.name == name) else {
                     return;
                 };
-                if Arc::ptr_eq(&drive.index, &index) {
+                let is_widened = !is_new && widens(rules, &settings.rules);
+                if is_widened || Arc::ptr_eq(&drive.index, &index) {
                     record(drive, &settings.rules);
                     return;
                 }
@@ -965,7 +969,7 @@ mod tests {
                 name,
             });
         }
-        engine.commit("D:", b.finish(), &rules, |_, _| ());
+        engine.commit("D:", b.finish(), true, &rules, |_, _| ());
         engine.set_apps(vec![App {
             name: "Report Viewer".into(),
             id: "viewer".into(),
@@ -1143,7 +1147,7 @@ mod tests {
         let rules = engine.settings().rules;
         let index = (*engine.lock().drives[0].index).clone();
         engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
-        engine.commit("D:", index, &rules, |_, _| ());
+        engine.commit("D:", index, true, &rules, |_, _| ());
         assert!(names(&engine, "bak").is_empty());
         assert!(engine.undo_exclusion().unwrap());
         assert!(engine.lock().drives[0].wants_full);
@@ -1163,7 +1167,7 @@ mod tests {
         let rules = engine.settings().rules;
         let index = (*engine.lock().drives[0].index).clone();
         engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
-        engine.commit("D:", index, &rules, |_, _| ());
+        engine.commit("D:", index, true, &rules, |_, _| ());
         engine.lock().drives[0].position.next = 20;
         assert!(engine.undo_exclusion().unwrap());
         assert_eq!(names(&engine, "bak").len(), 3);
@@ -1182,7 +1186,7 @@ mod tests {
         settings.rules.extensions.push("bak".into());
         engine.apply(settings).unwrap();
         assert!(names(&engine, "bak").is_empty());
-        engine.commit("D:", read_before, &rules, |_, _| ());
+        engine.commit("D:", read_before, true, &rules, |_, _| ());
         assert!(names(&engine, "bak").is_empty());
         assert_eq!(names(&engine, "old report"), ["old-report.txt"]);
     }
@@ -1265,7 +1269,7 @@ mod tests {
         let expected = ["report-final.txt"];
         assert_eq!(names(&engine, "report final"), expected);
         assert_eq!(names(&engine, "bak"), ["c.bak"]);
-        engine.commit("D:", read_before, &rules, |_, _| ());
+        engine.commit("D:", read_before, true, &rules, |_, _| ());
         engine.catch_up("D:");
         assert_eq!(names(&engine, "report final"), expected);
         assert_eq!(names(&engine, "bak"), ["c.bak"]);

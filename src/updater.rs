@@ -425,6 +425,7 @@ impl Listing {
 ///
 /// `drive` は更新を始めたときの状態とし、`index` が `None` のとき、そのときの索引のままとする。
 /// `None` でも、更新の途中で差し替わった索引は始めたときのものに戻し、途中の削除と改名を反映し直す。
+/// ただし、途中で対象が増える指定に変わった場合は、今の索引を保ち、全件の読み直しを予約する。
 /// `None` で、途中に新しい更新の依頼（場所 1 つだけのものを除く）が入っていた場合は、全件の読み直しの予約を残す。
 /// `read` は、その時刻より前の変更をすべて読んだことを表し、すべては読んでいなければ `None` とする。
 fn succeed(
@@ -439,7 +440,7 @@ fn succeed(
     let name = &drive.name;
     let is_new = index.is_some();
     let index = index.map_or_else(|| drive.index.clone(), Arc::new);
-    engine.commit(name, index, rules, |after, current| {
+    engine.commit(name, index, is_new, rules, |after, current| {
         after.position = position;
         after.read = read.or(after.read);
         after.updated = now();
@@ -535,7 +536,7 @@ pub(crate) mod tests {
         let scope = Scope::new(&settings.rules);
         let top = work.join("files");
         let index = crate::walk::read_folders(top, "X:", &scope, || false).unwrap();
-        engine.commit("X:", index, &settings.rules, |_, _| ());
+        engine.commit("X:", index, true, &settings.rules, |_, _| ());
         engine
     }
 
@@ -978,6 +979,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn exc_4_an_undo_during_an_update_that_changes_nothing_keeps_the_files() {
+        let work = std::env::temp_dir().join(format!("alcedo-kept-{}", std::process::id()));
+        let engine = sample(&work, &["a.txt", "b.bak"]);
+        engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
+        let rules = engine.settings().rules;
+        let started = {
+            let drive = &mut engine.lock().drives[0];
+            (drive.wants_full, drive.due) = (false, false);
+            drive.clone()
+        };
+        assert!(engine.undo_exclusion().unwrap());
+        let position = Position::default();
+        succeed(&engine, &rules, &started, None, position, None, false);
+        let found = engine.search("bak", 10).len();
+        let drive = engine.lock().drives[0].clone();
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!((found, drive.wants_full, drive.due), (1, true, true));
+    }
+
+    #[test]
     fn idx_5_a_broken_answer_fails_only_the_unfinished_drives() {
         let work = std::env::temp_dir().join(format!("alcedo-broken-{}", std::process::id()));
         let engine = sample(&work, &["a.txt"]);
@@ -1029,7 +1050,13 @@ pub(crate) mod tests {
             };
             settings.save(&data.join("settings.toml")).unwrap();
             let engine = Arc::new(Engine::open(&data).unwrap());
-            engine.commit(&place.drive, place.index.clone(), &place.rules, |_, _| ());
+            engine.commit(
+                &place.drive,
+                place.index.clone(),
+                true,
+                &place.rules,
+                |_, _| (),
+            );
             {
                 let drive = &mut engine.lock().drives[0];
                 (drive.position, drive.updated) = (place.position, 1);
