@@ -115,6 +115,8 @@ impl Journal {
     }
 
     /// 前回の位置から、開いたときの末尾までの変更のうち、索引に関わるものの読み取り。
+    ///
+    /// 読んでいる間に親フォルダーが別のものに入れ替わった場合は、内容を引き直す。
     pub fn read(&self, since: Position, index: &Index, scope: &Scope) -> io::Result<Caught> {
         if since.journal != self.id {
             return Ok(Caught::Lost);
@@ -142,43 +144,26 @@ impl Journal {
         if related.len() > CHANGES_LIMIT {
             return Ok(Caught::Lost);
         }
-        let mut changes = Changes::default();
         let mut reader = Reader {
             journal: self,
             scope,
             parents: HashMap::new(),
             path: vec![0; LONGEST_PATH],
         };
-        for number in related {
-            let seen = &seen[&number];
-            let now = match reader.now(number, seen.reference) {
-                Ok(Some(now)) => now,
-                Ok(None) => return Ok(Caught::Lost),
-                Err(error) => match fate(&error, seen, number, &known) {
-                    Fate::Gone => Now {
-                        folder: false,
-                        names: Vec::new(),
-                    },
-                    Fate::Kept => continue,
-                    Fate::Unclear => return Ok(Caught::Lost),
-                },
+        for _ in 0..TRIES {
+            let Some(changes) = reader.changes(&related, &seen, &known) else {
+                return Ok(Caught::Lost);
             };
-            if now.names.is_empty() && !known.names.contains_key(&number) {
-                continue;
+            if reader.is_settled() {
+                let position = Position {
+                    journal: self.id,
+                    next,
+                };
+                return Ok(Caught::Changes(position, changes));
             }
-            changes.changed.insert(number);
-            if now.folder {
-                let folders = now.names.into_iter().map(|name| (name, seen.created));
-                changes.folders.extend(folders);
-            } else {
-                changes.files.extend(now.names);
-            }
+            reader.parents.clear();
         }
-        let position = Position {
-            journal: self.id,
-            next,
-        };
-        Ok(Caught::Changes(position, changes))
+        Ok(Caught::Lost)
     }
 }
 
@@ -289,6 +274,49 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    /// 選んだ番号の、今の内容。変更を追えない場合は `None` を返す。
+    fn changes(
+        &mut self,
+        related: &HashSet<u32>,
+        seen: &HashMap<u32, Seen>,
+        known: &Known,
+    ) -> Option<Changes> {
+        let mut changes = Changes::default();
+        for &number in related {
+            let seen = &seen[&number];
+            let now = match self.now(number, seen.reference) {
+                Ok(now) => now?,
+                Err(error) => match fate(&error, seen, number, known) {
+                    Fate::Gone => Now {
+                        folder: false,
+                        names: Vec::new(),
+                    },
+                    Fate::Kept => continue,
+                    Fate::Unclear => return None,
+                },
+            };
+            if now.names.is_empty() && !known.names.contains_key(&number) {
+                continue;
+            }
+            changes.changed.insert(number);
+            if now.folder {
+                let folders = now.names.into_iter().map(|name| (name, seen.created));
+                changes.folders.extend(folders);
+            } else {
+                changes.files.extend(now.names);
+            }
+        }
+        Some(changes)
+    }
+
+    /// 使い回した番号が、今も同じパスのフォルダーを指すかの判定。
+    ///
+    /// 開けなくなったパスは、別のフォルダーに入れ替わったとはみなさない。
+    fn is_settled(&self) -> bool {
+        let mut parents = self.parents.iter();
+        !parents.any(|(path, &number)| self.number(path).is_ok_and(|now| now != number))
+    }
+
     /// 番号から引いた今の内容。検索の対象に入らない名前は含めない。
     ///
     /// 引いている間に改名が続いて定まらない場合は `None` を返す。
@@ -296,8 +324,9 @@ impl Reader<'_> {
         for _ in 0..TRIES {
             let file = self.open(reference)?;
             match self.names(number, &file) {
-                Err(error) if is_missing(&error) => self.parents.clear(),
-                now => return now.map(Some),
+                Ok(None) => {}
+                Err(error) if is_missing(&error) => {}
+                now => return now,
             }
         }
         Ok(None)
@@ -328,7 +357,9 @@ impl Reader<'_> {
     }
 
     /// 開いたファイルかフォルダーの、対象に入る名前。
-    fn names(&mut self, number: u32, file: &File) -> io::Result<Now> {
+    ///
+    /// 親の番号を引く間にパスが変わった場合は `None` を返す。
+    fn names(&mut self, number: u32, file: &File) -> io::Result<Option<Now>> {
         let information = information(file)?;
         let folder = information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
         let written = information.ftLastWriteTime;
@@ -338,16 +369,16 @@ impl Reader<'_> {
         let paths = if information.nNumberOfLinks > 1 {
             self.links(&path)?
         } else {
-            vec![path]
+            vec![path.clone()]
         };
         let mut names = Vec::new();
-        for path in paths {
+        for path in &paths {
             let Some(end) = path.iter().rposition(|&unit| unit == SEPARATOR) else {
                 continue;
             };
             let parent = &path[..end];
             let [whole, above, name] =
-                [&path, parent, &path[end + 1..]].map(String::from_utf16_lossy);
+                [path, parent, &path[end + 1..]].map(String::from_utf16_lossy);
             if self.is_target(&whole, &above, &name, folder) {
                 names.push(Node {
                     record: number,
@@ -357,7 +388,8 @@ impl Reader<'_> {
                 });
             }
         }
-        Ok(Now { folder, names })
+        let is_same = self.path(file)? == path;
+        Ok(is_same.then_some(Now { folder, names }))
     }
 
     /// 検索の対象に入るかの判定。
@@ -378,12 +410,17 @@ impl Reader<'_> {
         if let Some(&number) = self.parents.get(path) {
             return Ok(number);
         }
+        let number = self.number(path)?;
+        self.parents.insert(path.to_owned(), number);
+        Ok(number)
+    }
+
+    /// フォルダーを開いて引いた番号。`path` は `parent` と同じ形とする。
+    fn number(&self, path: &[u16]) -> io::Result<u32> {
         let mut folder = OsString::from(&self.journal.drive);
         folder.push(OsString::from_wide(path));
         folder.push("\\");
-        let number = record(&folder)?;
-        self.parents.insert(path.to_owned(), number);
-        Ok(number)
+        record(&folder)
     }
 
     /// 開いたファイルの、ドライブ名のないパス。
@@ -705,6 +742,30 @@ pub mod tests {
                 "残る.txt"
             ]
         );
+    }
+
+    #[test]
+    fn idx_13_a_folder_swapped_while_reading_is_noticed() {
+        let place = place("swapped", &["対象/一/a.txt", "対象/二/b.txt"]);
+        let journal = Journal::open(&place.drive).unwrap();
+        let scope = Scope::new(&place.rules);
+        let mut reader = Reader {
+            journal: &journal,
+            scope: &scope,
+            parents: HashMap::new(),
+            path: vec![0; LONGEST_PATH],
+        };
+        let one = place.path("対象").join("一");
+        let units: Vec<u16> = one.to_str().unwrap()[2..].encode_utf16().collect();
+        let former = reader.parent(&units).unwrap();
+        assert!(reader.is_settled());
+        place.rename("対象/一", "対象/古い");
+        assert!(reader.is_settled());
+        place.rename("対象/二", "対象/一");
+        assert!(!reader.is_settled());
+        reader.parents.clear();
+        assert_ne!(reader.parent(&units).unwrap(), former);
+        assert!(reader.is_settled());
     }
 
     #[test]
