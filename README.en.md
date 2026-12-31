@@ -137,6 +137,7 @@ Hover over it to see the reason.
 
 Settings are saved in `%LOCALAPPDATA%\rapiq\settings.toml`.
 You can change the CPU limit used for reflecting changes with `idle_cpu_limit` in this file (in %, 1 by default).
+Edit the file after quitting alcedo from the menu of its icon in the notification area.
 
 By default, alcedo searches `C:\`, `D:\`, and My Drive in Google Drive.
 To search shared drives as well, choose them under "Google ドライブ" (Google Drive) in the settings window.

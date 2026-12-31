@@ -1047,7 +1047,7 @@ impl Bar {
 
     /// ほかのアプリでの改名と削除の受け取り。
     ///
-    /// 閉じている間は CPU を使わないように、次に開くまで反映を待つ。
+    /// 閉じている間は CPU を使わないように、`MOST_CHANGES` 件までは、次に開くまで反映を待つ。
     fn notice(&self, change: Change) {
         if !self.engine.covers(change.from()) {
             return;
