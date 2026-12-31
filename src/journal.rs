@@ -358,7 +358,7 @@ impl Reader<'_> {
 
     /// 開いたファイルかフォルダーの、対象に入る名前。
     ///
-    /// 親の番号を引く間にパスが変わった場合は `None` を返す。
+    /// 対象に入る名前があり、親の番号を引く間にパスが変わった場合は `None` を返す。
     fn names(&mut self, number: u32, file: &File) -> io::Result<Option<Now>> {
         let information = information(file)?;
         let folder = information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
@@ -388,7 +388,7 @@ impl Reader<'_> {
                 });
             }
         }
-        let is_same = self.path(file)? == path;
+        let is_same = names.is_empty() || self.path(file)? == path;
         Ok(is_same.then_some(Now { folder, names }))
     }
 
@@ -496,6 +496,7 @@ pub mod tests {
     use crate::scope::Rules;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// 実物の NTFS のドライブに作った作業用フォルダーと、その索引。
     pub struct Place {
@@ -799,6 +800,38 @@ pub mod tests {
         place.put("対象/b.txt");
         assert!(matches!(place.catch(), Merged::Updated(_)));
         assert_eq!(place.found(), ["b.txt", "残る.txt"]);
+    }
+
+    #[test]
+    fn idx_15_renames_outside_the_target_do_not_lose_the_changes() {
+        let place = place("restless", &["対象/残る.txt", "0.txt"]);
+        let scope = Scope::new(&place.rules);
+        let is_done = AtomicBool::new(false);
+        let mut since = place.position;
+        let mut lost = 0;
+        let mut failed = 0;
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                while !is_done.load(Ordering::Relaxed) {
+                    place.rename("0.txt", "1.txt");
+                    place.rename("1.txt", "0.txt");
+                }
+            });
+            for _ in 0..1000 {
+                let Ok(journal) = Journal::open(&place.drive) else {
+                    failed += 1;
+                    continue;
+                };
+                match journal.read(since, &place.index, &scope) {
+                    Ok(Caught::Changes(..)) => {}
+                    Ok(Caught::Lost) => lost += 1,
+                    Err(_) => failed += 1,
+                }
+                since = journal.end();
+            }
+            is_done.store(true, Ordering::Relaxed);
+        });
+        assert_eq!((lost, failed), (0, 0));
     }
 
     #[test]
