@@ -263,14 +263,25 @@ try:
         sys.exit(f"NG INS-10：導入したものを、残したものとして表示した：{text}")
     other = PROGRAMS / "alcedo" / "other.txt"
     other.write_text("ほかのファイル", encoding="utf-8")
+    plugins = PROGRAMS / "alcedo" / "plugins"
+    plugins.mkdir()
     text = printed(target.uninstall)
     check("INS-10：ほかのファイルがある取り外し", {"alcedo", "rapiq"}, set(), set(), False)
-    if "other.txt" not in text or "memo.txt" not in text or "空のまま" in text:
+    if "other.txt、plugins" not in text or "memo.txt" not in text or "空のまま" in text:
         sys.exit(f"NG INS-10：残したものの表示：{text}")
     memo.unlink()
     other.unlink()
+    plugins.rmdir()
     target.uninstall()
     check("INS-10：残したものを消した後の取り外し", set(), set(), set(), False)
+
+    target.install(BUILT)
+    lingering = PROGRAMS / "alcedo" / "ALCEDO.EXE.tmp"
+    lingering.touch()
+    faster, time.sleep = time.sleep, lambda seconds: lingering.unlink(missing_ok=True)
+    target.uninstall()
+    time.sleep = faster
+    check("INS-2：消したファイルが一瞬だけ残る取り外し", set(), set(), set(), False)
 
     put_rapiq(with_startup=True)
     held = start(HOLD, cwd=PROGRAMS / "rapiq", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
