@@ -176,6 +176,9 @@ fn wait_for_due(engine: &Engine, fixed: bool) -> Batch {
                 continue;
             }
             drive.due = left.is_zero();
+            // ほかのドライブで場所を選んだだけの更新は、ドライブの変更をすべて読むとは限らない。
+            let reads_all = fixed || drive.due || drive.wants_full;
+            drive.started = reads_all.then(Instant::now);
             due.push(drive.clone());
             if drive.due || detects {
                 drive.checked = Some(Instant::now());
@@ -441,6 +444,7 @@ fn succeed(
             return;
         };
         after.position = position;
+        after.mark_read();
         after.updated = now();
         after.error = None;
         if current && (is_new || Arc::ptr_eq(&after.index, &drive.index)) {
@@ -606,7 +610,7 @@ pub(crate) mod tests {
         /// 監視が検知しない形での、古い内容への巻き戻し。
         fn forget(&self, name: &str) {
             let path = format!("{}\\{name}", self.drive);
-            self.engine.change(&Change::Removed(path));
+            self.engine.change(&Change::Removed(path), Instant::now());
         }
     }
 
@@ -735,6 +739,51 @@ pub(crate) mod tests {
         let drive = engine.lock().drives[0].clone();
         fs::remove_dir_all(&work).unwrap();
         assert!(drive.wants_full && drive.due);
+    }
+
+    #[test]
+    fn act_7_an_old_notice_keeps_what_a_later_update_read() {
+        let mut rig = Rig::new("notice", &[""]);
+        rig.put("a-1.txt");
+        rig.update();
+        let path = |name: &str| format!("{}\\{name}", rig.drive);
+        let removed = Change::Removed(path("a-1.txt"));
+        let renamed = Change::Renamed {
+            from: path("a-1.txt"),
+            to: path("a-2.txt"),
+        };
+        let noticed = Instant::now();
+        rig.update_on_time();
+        rig.engine.change(&removed, noticed);
+        rig.engine.change(&renamed, noticed);
+        assert_eq!(rig.found("txt"), ["a-1.txt"]);
+        rig.engine.change(&renamed, Instant::now());
+        assert_eq!(rig.found("txt"), ["a-2.txt"]);
+    }
+
+    #[test]
+    fn act_7_a_notice_before_an_update_is_not_applied_to_its_result() {
+        let mut rig = Rig::new("notice-during", &[""]);
+        rig.put("a-1.txt");
+        rig.update();
+        let removed = Change::Removed(format!("{}\\a-1.txt", rig.drive));
+        let noticed = Instant::now();
+        rig.engine.lock().drives[0].due = true;
+        let batch = wait_for_due(&rig.engine, false);
+        let (rules, started) = (&batch.rules, &batch.drives[0]);
+        let recreated = (*started.index).clone();
+        rig.engine.change(&removed, noticed);
+        assert!(rig.found("txt").is_empty());
+        let position = Position::default();
+        succeed(
+            &rig.engine,
+            rules,
+            started,
+            Some(recreated),
+            position,
+            false,
+        );
+        assert_eq!(rig.found("txt"), ["a-1.txt"]);
     }
 
     #[test]

@@ -100,7 +100,11 @@ pub(crate) struct Drive {
     pub(crate) wants_full: bool,
     pub(crate) due: bool,
     pub(crate) places: Vec<String>,
-    pub(crate) edits: Vec<Change>,
+    pub(crate) edits: Vec<(Change, Instant)>,
+    /// 最後に始めた更新が、それより前の変更をすべて読むものであるときの、始めた時刻。
+    pub(crate) started: Option<Instant>,
+    /// 索引が、いつまでの変更をすべて含むか。
+    pub(crate) read: Option<Instant>,
     pub(crate) checked: Option<Instant>,
     pub(crate) fixed: bool,
     pub(crate) asked: u64,
@@ -410,6 +414,7 @@ impl Engine {
             if is_followed || Arc::ptr_eq(&drive.index, &after) {
                 drive.index = before.index;
                 drive.position = before.position;
+                drive.read = before.read;
                 drive.opened = before.opened;
                 drive.due |= is_followed;
             } else {
@@ -558,19 +563,24 @@ impl Engine {
 
     /// 削除と改名の反映。
     ///
+    /// `at` は変更を知った時刻とし、それより後に始めた更新で作った索引には反映しない。
     /// 更新の途中のときは、更新した索引にも反映する。
     /// 検索を待たせないように、時間のかかる処理は状態を占有せずに行う。
-    pub fn change(&self, change: &Change) {
+    pub fn change(&self, change: &Change, at: Instant) {
         for drive in &mut self.lock().drives {
-            if starts_with_drive(change.from(), &drive.name) {
-                drive.edits.push(change.clone());
+            if starts_with_drive(change.from(), &drive.name)
+                && drive.started.is_none_or(|started| at >= started)
+            {
+                drive.edits.push((change.clone(), at));
             }
         }
-        self.edit(change);
+        self.edit(change, at);
     }
 
     /// 索引への、削除と改名の取り込み。
-    pub(crate) fn edit(&self, change: &Change) {
+    ///
+    /// 同じパスに後から作ったものを消さないように、索引が既に含む時刻の変更は取り込まない。
+    fn edit(&self, change: &Change, at: Instant) {
         let find = |state: &State| {
             let mut drives = state.drives.iter();
             drives.position(|drive| starts_with_drive(change.from(), &drive.name))
@@ -578,8 +588,11 @@ impl Engine {
         loop {
             let (name, before, rules, known) = {
                 let state = self.lock();
-                let Some(at) = find(&state) else { return };
-                let drive = &state.drives[at];
+                let Some(place) = find(&state) else { return };
+                let drive = &state.drives[place];
+                if drive.read.is_some_and(|read| at < read) {
+                    return;
+                }
                 let rules = state.settings.rules.clone();
                 let known = state.history.paths_in(&drive.name);
                 (drive.name.clone(), drive.index.clone(), rules, known)
@@ -590,12 +603,12 @@ impl Engine {
             let opened = places(&index, &known);
             let index = Arc::new(index);
             let mut state = self.lock();
-            let Some(at) = find(&state) else { return };
+            let Some(place) = find(&state) else { return };
             let State {
                 drives, history, ..
             } = &mut *state;
-            if Arc::ptr_eq(&drives[at].index, &before) {
-                drives[at].use_index(index, &known, opened, history);
+            if Arc::ptr_eq(&drives[place].index, &before) {
+                drives[place].use_index(index, &known, opened, history);
                 return;
             }
         }
@@ -679,6 +692,7 @@ impl Engine {
             };
             if settings.rules == current {
                 drive.use_index(narrowed, &known, opened, history);
+                drive.mark_read();
                 return;
             }
         }
@@ -691,8 +705,8 @@ impl Engine {
             let drive = state.drives.iter_mut().find(|d| d.name == name);
             drive.map(|d| std::mem::take(&mut d.edits))
         };
-        for change in edits.iter().flatten() {
-            self.edit(change);
+        for (change, at) in edits.iter().flatten() {
+            self.edit(change, *at);
         }
     }
 
@@ -728,6 +742,8 @@ impl Drive {
             due: true,
             places: Vec::new(),
             edits: Vec::new(),
+            started: None,
+            read: None,
             checked: None,
             fixed: false,
             asked: 0,
@@ -741,6 +757,11 @@ impl Drive {
         };
         drive.set_index(saved.index, history);
         drive
+    }
+
+    /// 最後に始めた更新の、索引への取り込みの記録。
+    pub(crate) fn mark_read(&mut self) {
+        self.read = self.started.or(self.read);
     }
 
     /// 索引の差し替え。
@@ -1218,11 +1239,12 @@ mod tests {
         let (engine, _place) = engine("edit");
         let rules = engine.settings().rules;
         let read_before = (*engine.lock().drives[0].index).clone();
-        engine.change(&Change::Renamed {
+        let renamed = Change::Renamed {
             from: "D:\\report.txt".into(),
             to: "D:\\report-final.txt".into(),
-        });
-        engine.change(&Change::Removed("D:\\log".into()));
+        };
+        engine.change(&renamed, Instant::now());
+        engine.change(&Change::Removed("D:\\log".into()), Instant::now());
         let expected = ["report-final.txt"];
         assert_eq!(names(&engine, "report final"), expected);
         assert_eq!(names(&engine, "bak"), ["c.bak"]);

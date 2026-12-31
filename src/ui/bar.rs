@@ -15,6 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -122,7 +123,7 @@ pub struct Bar {
     keeps: Cell<bool>,
     renaming: RefCell<Option<String>>,
     system: RefCell<Option<Rc<SystemMenu>>>,
-    changes: RefCell<Vec<Change>>,
+    changes: RefCell<Vec<(Change, Instant)>>,
     applying: Cell<bool>,
     missed: Cell<bool>,
     _notices: Notices,
@@ -788,7 +789,7 @@ impl Bar {
             let deleted = shell::delete(target.window(), &path);
             target.post(WM_DELETED);
             if deleted.map_err(|e| format!("「{path}」を削除できません：{e}"))? {
-                engine.change(&Change::Removed(path));
+                engine.change(&Change::Removed(path), Instant::now());
                 target.post(WM_CHANGED);
             }
             Ok(())
@@ -856,7 +857,7 @@ impl Bar {
         self.run(false, move || {
             shell::rename(&from, &to)
                 .map_err(|e| format!("「{from}」の名前を変更できません：{e}"))?;
-            engine.change(&Change::Renamed { from, to });
+            engine.change(&Change::Renamed { from, to }, Instant::now());
             target.post(WM_CHANGED);
             Ok(())
         });
@@ -1013,7 +1014,7 @@ impl Bar {
         if !self.engine.covers(change.from()) {
             return;
         }
-        self.changes.borrow_mut().push(change);
+        self.changes.borrow_mut().push((change, Instant::now()));
         if self.is_visible() || self.changes.borrow().len() > MOST_CHANGES {
             self.use_changes();
         }
@@ -1035,7 +1036,9 @@ impl Bar {
         let (engine, target) = (self.engine.clone(), self.target());
         self.applying.set(true);
         std::thread::spawn(move || {
-            changes.iter().for_each(|change| engine.change(change));
+            for (change, at) in &changes {
+                engine.change(change, *at);
+            }
             target.post(WM_APPLIED);
         });
     }
