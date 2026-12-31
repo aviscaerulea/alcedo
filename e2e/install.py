@@ -85,33 +85,45 @@ def check(title, folders, names, startups, has_settings):
 
 
 target.RUN = rf"Software\alcedo-install-{os.getpid()}"
-target.BUILT = root / "built"
-target.elevate = lambda action, user: {"place": target.place, "clear": target.clear}[action](user)
+BUILT = root / "built"
+target.elevate = lambda action, *values: {"place": target.place, "clear": target.clear}[action](*values)
 subprocess.run = fake_run
 subprocess.Popen = fake_start
 PROGRAMS.mkdir()
-put("alcedo", target.BUILT)
+put("alcedo", BUILT)
 new = {"alcedo"}
 winreg.CreateKey(winreg.HKEY_CURRENT_USER, target.RUN).Close()
 try:
-    target.install()
+    target.install(BUILT)
     check("INS-1：新しい導入", new, new, new, False)
     target.uninstall()
     check("INS-2：取り外し", set(), set(), set(), False)
 
     put_rapiq(with_startup=True)
+    (BUILT / "alcedo-indexer.exe").rename(BUILT / "none")
     calls.clear()
-    target.install()
+    try:
+        target.install(BUILT)
+        sys.exit("NG INS-6：プログラムが欠けていても導入した")
+    except SystemExit as stop:
+        if "alcedo-indexer.exe" not in str(stop) or "alcedo-cli.exe" in str(stop) or calls:
+            sys.exit(f"NG INS-6：欠けたものの表示：{stop}、{calls}")
+    check("INS-6：プログラムが欠けている", {"rapiq"}, {"rapiq"}, {"rapiq"}, True)
+    (BUILT / "none").rename(BUILT / "alcedo-indexer.exe")
+
+    target.install(BUILT)
     check("INS-4：旧名からの入れ替え", new, new, new, True)
     if calls[0] != ("rapiq.exe", "--quit") or calls[-1] != ("alcedo.exe", "起動"):
         sys.exit(f"NG INS-4：終了と起動の順：{calls}")
-    target.install()
-    check("INS-1：更新", new, new, new, True)
+    target.install(BUILT)
+    check("INS-1、INS-7：更新", new, new, new, True)
+    if SETTINGS.read_text(encoding="utf-8") != "利用者の設定":
+        sys.exit("NG INS-7：更新で設定が変わった")
     target.uninstall()
     check("INS-2：設定も含めた取り外し", set(), set(), set(), False)
 
     put_rapiq(with_startup=False)
-    target.install()
+    target.install(BUILT)
     check("INS-4：自動起動なしの引き継ぎ", new, new, set(), True)
     target.uninstall()
 
@@ -123,13 +135,13 @@ try:
     held = start(HOLD, cwd=PROGRAMS / "rapiq", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     held.stdout.read(1)
     try:
-        target.install()
+        target.install(BUILT)
         check("INS-4：旧名のフォルダーが使用中", {"alcedo", "rapiq"}, new, new, True)
         if any((PROGRAMS / "rapiq").iterdir()):
             sys.exit("NG INS-4：旧名のプログラムが残っている")
     finally:
         held.communicate(b"\n")
-    target.install()
+    target.install(BUILT)
     check("INS-4：残ったフォルダーの後始末", new, new, new, True)
 finally:
     winreg.DeleteKey(winreg.HKEY_CURRENT_USER, target.RUN)

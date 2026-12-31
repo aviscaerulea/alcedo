@@ -1,0 +1,42 @@
+# タグ v* の push で、リリースビルドの zip をそのタグのリリースに付ける。
+# 手動で起動したときは、zip を作るところまでを試し、リリースには触れない。
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 版の確認
+        id: version
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "タグ $env:GITHUB_REF_NAME と Cargo.toml の版 $version が違う"
+          }
+          "zip=alcedo-$version-x64.zip" >> $env:GITHUB_OUTPUT
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: zip の作成
+        shell: pwsh
+        run: |
+          $files = 'alcedo.exe', 'alcedo-indexer.exe', 'alcedo-cli.exe' | ForEach-Object { "target/release/$_" }
+          $files += 'scripts/install.py', 'LICENSE', 'README.md'
+          Compress-Archive -Path $files -DestinationPath '${{ steps.version.outputs.zip }}' -ErrorAction Stop
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        if: github.event_name == 'push'
+        with:
+          files: ${{ steps.version.outputs.zip }}
+          fail_on_unmatched_files: true

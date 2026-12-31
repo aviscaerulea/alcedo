@@ -38,7 +38,7 @@ tasks:
   test-ui:
     desc: リリースビルドの画面とコマンドを、見えないデスクトップでテストする
     cmds:
-      - task: release
+      - cargo build --release --bins --example seed
       - uv run --no-project e2e/ui.py {{.CLI_ARGS}}
 
   test-drives:
@@ -51,7 +51,7 @@ tasks:
     desc: リリースビルドを導入して起動する（UAC の承認が 1 回要る）
     cmds:
       - task: release
-      - uv run --no-project scripts/install.py install
+      - uv run --no-project scripts/install.py install target/release
 
   uninstall:
     desc: 導入したものを、設定と索引も含めてすべて取り外す（UAC の承認が 1 回要る）

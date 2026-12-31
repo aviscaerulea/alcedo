@@ -10,6 +10,7 @@
 #
 # 引数:
 #   sys.argv[1]: install（導入と更新）か uninstall（取り外し）
+#   sys.argv[2]: install のとき、導入するプログラムのあるフォルダー
 # ==================================================
 
 import contextlib
@@ -27,7 +28,6 @@ from xml.sax.saxutils import escape
 
 NAME = "alcedo"
 OLD_NAME = "rapiq"
-BUILT = Path(__file__).parent.parent / "target" / "release"
 PROGRAM_FILES = Path(os.environ["ProgramFiles"])
 FOLDER = PROGRAM_FILES / NAME
 DATA = Path(os.environ["LOCALAPPDATA"]) / OLD_NAME
@@ -57,15 +57,19 @@ TASK = """<?xml version="1.0" encoding="UTF-16"?>
 """
 
 
-def elevate(action, user):
-    """管理者権限のプロセスでの、処理の実行と待機"""
+def elevate(action, *values):
+    """管理者権限のプロセスでの、処理の実行と待機
+
+    Windows PowerShell は、PowerShell 7 から PSModulePath を引き継ぐと別の版の部品を読んで失敗しうるため、除いて渡す。
+    """
     with tempfile.TemporaryDirectory(prefix="alcedo-") as folder:
         report = Path(folder) / "error.txt"
         report.touch()
-        words = [str(Path(__file__).resolve()), action, user, str(report)]
+        words = [str(Path(__file__).resolve()), action, str(report), *values]
         inner = subprocess.list2cmdline(words).replace("'", "''")
         command = f"exit (Start-Process '{sys.executable}' -ArgumentList '{inner}' -Verb RunAs -WindowStyle Hidden -Wait -PassThru).ExitCode"
-        code = subprocess.run(["pwsh", "-NoProfile", "-Command", command], check=False).returncode
+        environment = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
+        code = subprocess.run(["powershell", "-NoProfile", "-Command", command], env=environment, check=False).returncode
         if code:
             sys.exit(report.read_text(encoding="utf-8") or "管理者としての実行が承認されなかった")
 
@@ -85,11 +89,11 @@ def programs(name):
     return [f"{name}.exe", f"{name}-indexer.exe", f"{name}-cli.exe"]
 
 
-def place(user):
+def place(user, source):
     """プログラムの配置、索引役のタスクの登録、旧名で導入したものの削除"""
     FOLDER.mkdir(exist_ok=True)
     for program in programs(NAME):
-        retry(lambda program=program: shutil.copyfile(BUILT / program, FOLDER / program))
+        retry(lambda program=program: shutil.copyfile(Path(source) / program, FOLDER / program))
     command = escape(str(FOLDER / "alcedo-indexer.exe"))
     with tempfile.TemporaryDirectory(prefix="alcedo-") as folder:
         task = Path(folder) / "task.xml"
@@ -98,7 +102,7 @@ def place(user):
     remove(OLD_NAME)
 
 
-def clear(_user):
+def clear():
     """旧名のものも含めた、導入したものの削除"""
     for name in (NAME, OLD_NAME):
         remove(name)
@@ -130,7 +134,7 @@ def installed():
 
 def quit_running():
     """動いている alcedo の終了"""
-    for program in installed() or [built for built in [BUILT / f"{NAME}.exe"] if built.exists()]:
+    for program in installed():
         subprocess.run([str(program), "--quit"], check=True, timeout=60)
 
 
@@ -150,11 +154,13 @@ def forget_startup(key, name):
     return True
 
 
-def install():
+def install(source):
     """導入と更新"""
+    if missing := [program for program in programs(NAME) if not (source / program).is_file()]:
+        sys.exit(f"{source} に、導入するプログラムがない：{'、'.join(missing)}")
     is_new = not installed()
     quit_running()
-    elevate("place", f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}")
+    elevate("place", f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}", str(source))
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
         if forget_startup(key, OLD_NAME) or is_new:
             winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, f'"{FOLDER / "alcedo.exe"}"')
@@ -166,7 +172,7 @@ def install():
 def uninstall():
     """取り外し"""
     quit_running()
-    elevate("clear", "-")
+    elevate("clear")
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
         for name in (NAME, OLD_NAME):
             forget_startup(key, name)
@@ -179,18 +185,18 @@ def uninstall():
 def main():
     """引数に応じた処理"""
     match sys.argv[1:]:
-        case ["install"]:
-            install()
+        case ["install", source]:
+            install(Path(source).resolve())
         case ["uninstall"]:
             uninstall()
-        case [("place" | "clear") as action, user, report] if ctypes.windll.shell32.IsUserAnAdmin():
+        case [("place" | "clear") as action, report, *values] if ctypes.windll.shell32.IsUserAnAdmin():
             try:
-                {"place": place, "clear": clear}[action](user)
+                {"place": place, "clear": clear}[action](*values)
             except Exception:
                 Path(report).write_text(traceback.format_exc(), encoding="utf-8")
                 sys.exit(1)
         case _:
-            sys.exit("使い方：install.py install | uninstall")
+            sys.exit("使い方：install.py install <プログラムのあるフォルダー> | uninstall")
 
 
 if __name__ == "__main__":

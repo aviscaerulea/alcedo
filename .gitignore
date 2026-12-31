@@ -6,6 +6,8 @@
 !/CLAUDE.md
 !/Cargo.lock
 !/Cargo.toml
+!/LICENSE
+!/README.en.md
 !/README.md
 !/Taskfile.yml
 !/build.rs
@@ -14,6 +16,8 @@
 !/spec.md
 
 # 管理対象ディレクトリ
+!/.github/
+!/.github/**
 !/assets/
 !/assets/**
 !/e2e/

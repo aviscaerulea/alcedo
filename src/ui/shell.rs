@@ -230,7 +230,7 @@ pub fn launch_indexer(task: &str) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other(
-            "索引の更新役を起動できません。task install で登録してください。",
+            "索引を更新するプログラムを起動できません。alcedo をもう一度インストールしてください。",
         ))
     }
 }
