@@ -1446,7 +1446,7 @@ fn is_down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(key.0 as i32) < 0 }
 }
 
-/// 押し続けたキーによる、開く操作と削除の繰り返しかの判定。
+/// 押し続けたキーによる、開く操作、フォルダーの中での表示、削除の繰り返しかの判定。
 ///
 /// 1 件目の後に選ばれた別の結果まで操作しないように、繰り返しの分は実行しない。
 fn is_held_action(message: u32, key: u16, lparam: isize) -> bool {
