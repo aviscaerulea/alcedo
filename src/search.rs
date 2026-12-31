@@ -3,8 +3,8 @@
 use crate::index::{Index, NO_PARENT};
 use crate::normalize::normalize;
 use memchr::memmem::Finder;
+use rayon::prelude::*;
 use std::cmp::Reverse;
-use std::thread;
 
 /// 1 回の検索で使う語の上限。
 const MAX_TERMS: usize = 16;
@@ -139,35 +139,30 @@ fn starts_word(before: u8, first: u8) -> bool {
 /// 索引の検索。
 ///
 /// すべての語が名前か親フォルダーの名前に当たる項目を、順位の高い順に `limit` 件まで返す。
-/// `threads` は並列に使うスレッドの数とする。
-pub fn search(index: &Index, query: &Query, limit: usize, threads: usize) -> Vec<Hit> {
+/// 索引を `parts` 個に分け、呼び出し元の rayon のスレッドで並列に調べる。
+pub fn search(index: &Index, query: &Query, limit: usize, parts: usize) -> Vec<Hit> {
     if query.is_empty() || index.is_empty() || limit == 0 {
         return Vec::new();
     }
     let count = index.len();
     let mut masks = vec![0u16; count];
     let mut grades = vec![0u8; count];
-    let chunk = count.div_ceil(threads.max(1));
+    let chunk = count.div_ceil(parts.max(1));
     let finders: Vec<Finder> = query
         .terms
         .iter()
         .map(|t| Finder::new(t.as_str()))
         .collect();
 
-    thread::scope(|s| {
-        for (part, (masks, grades)) in masks
-            .chunks_mut(chunk)
-            .zip(grades.chunks_mut(chunk))
-            .enumerate()
-        {
-            let finders = &finders;
-            s.spawn(move || {
-                for (bit, finder) in finders.iter().enumerate() {
-                    scan(index, part * chunk, finder, 1 << bit, masks, grades);
-                }
-            });
-        }
-    });
+    masks
+        .par_chunks_mut(chunk)
+        .zip(grades.par_chunks_mut(chunk))
+        .enumerate()
+        .for_each(|(part, (masks, grades))| {
+            for (bit, finder) in finders.iter().enumerate() {
+                scan(index, part * chunk, finder, 1 << bit, masks, grades);
+            }
+        });
 
     let mut folder_masks = masks[..index.folder_count as usize].to_vec();
     for id in 0..folder_masks.len() {
@@ -178,23 +173,22 @@ pub fn search(index: &Index, query: &Query, limit: usize, threads: usize) -> Vec
     }
 
     let all = query.all();
-    let mut hits: Vec<Hit> = thread::scope(|s| {
-        let workers: Vec<_> = masks
-            .chunks(chunk)
-            .zip(grades.chunks(chunk))
-            .enumerate()
-            .map(|(part, (masks, grades))| {
-                let folder_masks = &folder_masks;
-                s.spawn(move || {
-                    collect(index, part * chunk, masks, grades, folder_masks, all, limit)
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap_or_default())
-            .collect()
-    });
+    let mut hits: Vec<Hit> = masks
+        .par_chunks(chunk)
+        .zip(grades.par_chunks(chunk))
+        .enumerate()
+        .flat_map_iter(|(part, (masks, grades))| {
+            collect(
+                index,
+                part * chunk,
+                masks,
+                grades,
+                &folder_masks,
+                all,
+                limit,
+            )
+        })
+        .collect();
     keep_best(&mut hits, limit);
     hits.sort_unstable_by(|a, b| b.cmp(a));
     hits

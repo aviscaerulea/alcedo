@@ -9,6 +9,7 @@ use crate::scope::{Rules, Scope, extension};
 use crate::search::{Query, search};
 use crate::settings::Settings;
 use crate::store::{self, Saved};
+use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -119,6 +120,7 @@ pub struct Engine {
     folder: PathBuf,
     state: Mutex<State>,
     wake: Condvar,
+    searchers: ThreadPool,
 }
 
 impl Engine {
@@ -148,6 +150,10 @@ impl Engine {
             folder: folder.to_owned(),
             state: Mutex::new(state),
             wake: Condvar::new(),
+            searchers: ThreadPoolBuilder::new()
+                .num_threads(THREADS)
+                .build()
+                .map_err(io::Error::other)?,
         })
     }
 
@@ -218,7 +224,8 @@ impl Engine {
             .iter()
             .enumerate()
             .flat_map(|(at, drive)| {
-                search(&drive.index, &query, limit + ranked.len(), THREADS)
+                self.searchers
+                    .install(|| search(&drive.index, &query, limit + ranked.len(), THREADS))
                     .into_iter()
                     .map(move |hit| (hit, at))
             })
