@@ -757,16 +757,27 @@ def isolate(own_clipboard):
     return desktop, f"{station}\\{NAME}"
 
 
-def run_scene(name):
-    """1 つの場面の、隔離した実行"""
+def clean(drive, name, work):
+    """場面が残した、自動起動の登録、ドライブの割り当て、一時フォルダーの削除"""
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_SET_VALUE) as key, contextlib.suppress(FileNotFoundError):
+        winreg.DeleteValue(key, name)
+    subprocess.run(["subst", drive, "/d"], capture_output=True)
+    shutil.rmtree(work, ignore_errors=True)
+
+
+def run_scene(letter, name, own_name, folder):
+    """1 つの場面の、隔離した実行
+
+    `own_name` は alcedo を見分ける名前、`folder` は作業用の空のフォルダーとする。
+    """
     global SCENE, KEY, NAME, DATA, FILES, DRIVE, TOP, DESKTOP_HANDLE, DESKTOP, TRAY
-    SCENE, NAME = name, f"alcedo-test-{name}-{os.getpid()}"
-    work = Path(tempfile.mkdtemp(prefix="alcedo-e2e-"))
+    SCENE, NAME = name, own_name
+    work = Path(folder)
     DATA, FILES = work / "data", work / "drive" / "files"
     DATA.mkdir()
     FILES.mkdir(parents=True)
-    DRIVE = f"{sys.argv[2]}:"
-    KEY = 0x7C + 90 - ord(sys.argv[2])
+    DRIVE = f"{letter}:"
+    KEY = 0x7C + 90 - ord(letter)
     TOP = f"{DRIVE}\\files"
     subprocess.run(["subst", DRIVE, str(work / "drive")], check=True)
     os.environ |= {"ALCEDO_NAME": NAME, "ALCEDO_DATA_DIR": str(DATA), "ALCEDO_RELEASES": "", "ALCEDO_RELEASES_DELAY": "0"}
@@ -781,26 +792,34 @@ def run_scene(name):
         globals()[f"scene_{name}"]()
     finally:
         App("--quit").exited()
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_SET_VALUE) as key, contextlib.suppress(FileNotFoundError):
-            winreg.DeleteValue(key, NAME)
-        subprocess.run(["subst", DRIVE, "/d"], capture_output=True)
-        shutil.rmtree(work, ignore_errors=True)
+        clean(DRIVE, NAME, work)
 
 
 def main():
     """すべての場面の並行した実行"""
     scenes = [name.removeprefix("scene_") for name in globals() if name.startswith("scene_")]
+    if unknown := [name for name in sys.argv[1:] if name not in scenes]:
+        sys.exit(f"場面がない：{'、'.join(unknown)}（ある場面：{'、'.join(scenes)}）")
     scenes = [name for name in scenes if not sys.argv[1:] or name in sys.argv[1:]]
     drives = kernel.GetLogicalDrives()
     free = [chr(65 + at) for at in range(25, 3, -1) if not drives >> at & 1]
-    running = [
-        (name, subprocess.Popen([sys.executable, __file__, "--scene", letter, name], stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace"))
-        for name, letter in zip(scenes, free, strict=False)
-    ]
+    if len(free) < len(scenes):
+        sys.exit(f"空いているドライブ文字が足りない：{len(scenes)} 場面に対して {len(free)} 個")
+    running = []
+    for name, letter in zip(scenes, free, strict=False):
+        own_name, work = f"alcedo-test-{name}-{os.getpid()}", tempfile.mkdtemp(prefix="alcedo-e2e-")
+        process = subprocess.Popen([sys.executable, __file__, "--scene", letter, name, own_name, work], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        running.append((name, process, f"{letter}:", own_name, work))
     failed = 0
-    for name, process in running:
-        output = process.communicate(timeout=60)[0]
+    for name, process, drive, own_name, work in running:
+        try:
+            output = process.communicate(timeout=60)[0]
+        except subprocess.TimeoutExpired:
+            # 止めた場面は自分の後始末をしないため、代わりに行う。
+            process.kill()
+            output = f"{process.communicate()[0]}60 秒を過ぎても終わらないため、止めた"
+            clean(drive, own_name, work)
         failed += process.returncode != 0
         print(f"{'NG' if process.returncode else 'OK'} {name}: {globals()[f'scene_{name}'].__doc__}")
         if process.returncode:
@@ -811,6 +830,6 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--scene"]:
-        run_scene(sys.argv[3])
+        run_scene(*sys.argv[2:])
     else:
         sys.exit(main())
