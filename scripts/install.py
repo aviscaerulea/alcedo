@@ -139,9 +139,9 @@ def installed():
 def quit_running(*others):
     """動いている alcedo の終了
 
-    導入済みのものがなければ、`others` の本体を使って、ほかの場所から動いているものを終了させる。
+    導入済みのものは旧名のものしか終了させられないことがあるため、`others` の本体でも、ほかの場所から動いているものを終了させる。
     """
-    for program in installed() or others:
+    for program in [*installed(), *others]:
         subprocess.run([str(program), "--quit"], check=True, timeout=60)
 
 

@@ -159,6 +159,8 @@ try:
     check("INS-4：旧名からの入れ替え", new, new, new, True)
     if calls[0] != ("rapiq.exe", "--quit") or calls[-1] != ("alcedo.exe", "起動"):
         sys.exit(f"NG INS-4：終了と起動の順：{calls}")
+    if calls[1] != ("alcedo.exe", "--quit"):
+        sys.exit(f"NG INS-4：ほかの場所から動いている alcedo を終了させない：{calls}")
     target.install(BUILT)
     check("INS-1、INS-7：更新", new, new, new, True)
     if SETTINGS.read_text(encoding="utf-8") != "利用者の設定":
