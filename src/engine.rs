@@ -1,11 +1,13 @@
 //! ドライブごとの索引、アプリ、履歴をまとめた検索。
 
+use crate::google;
 use crate::history::{History, starts_with_drive};
 use crate::index::Index;
-use crate::merge::narrow;
+pub use crate::merge::Change;
+use crate::merge::{edit, narrow};
 use crate::normalize::normalize;
 use crate::protocol::Position;
-use crate::scope::{Rules, Scope, extension};
+use crate::scope::{Folder, Rules, Scope, extension};
 use crate::search::{Query, search};
 use crate::settings::Settings;
 use crate::store::{self, Saved};
@@ -95,6 +97,8 @@ pub(crate) struct Drive {
     pub(crate) error: Option<String>,
     pub(crate) wants_full: bool,
     pub(crate) due: bool,
+    pub(crate) places: Vec<String>,
+    pub(crate) edits: Vec<Change>,
     pub(crate) checked: u64,
     opened: Vec<(String, u32)>,
 }
@@ -129,7 +133,12 @@ impl Engine {
     /// `folder` はそれらを置くフォルダーで、なければ作る。
     pub fn open(folder: &Path) -> io::Result<Self> {
         std::fs::create_dir_all(folder)?;
-        let settings = Settings::load(&folder.join("settings.toml"))?;
+        let path = folder.join("settings.toml");
+        let settings = if path.exists() {
+            Settings::load(&path)?
+        } else {
+            Settings::initial(google::find().as_deref())
+        };
         let history = History::load(&folder.join("history.toml"));
         let drives = drive_names(&settings.rules)
             .into_iter()
@@ -243,6 +252,16 @@ impl Engine {
         by_name.append(&mut by_folder);
         by_name.truncate(limit);
         by_name
+    }
+
+    /// ファイルとフォルダーだけの検索。
+    pub fn search_files(&self, text: &str, limit: usize) -> Vec<Found> {
+        let apps = self.lock().apps.len();
+        self.search(text, limit + apps)
+            .into_iter()
+            .filter(|found| matches!(found, Found::File { .. }))
+            .take(limit)
+            .collect()
     }
 
     /// 開いたことの記録。
@@ -408,10 +427,87 @@ impl Engine {
         Ok(())
     }
 
-    /// すべてのドライブの更新の依頼。
+    /// 検索する場所すべての更新の依頼。
     pub fn update_now(&self) {
+        for drive in &mut self.lock().drives {
+            drive.due = true;
+            drive.places = vec![drive.name.clone()];
+        }
+        self.wake.notify_all();
+    }
+
+    /// 検索する場所 1 つの更新の依頼。
+    ///
+    /// `place` は `G:\マイドライブ` のように、ドライブ名から書く。
+    /// 固定ドライブ（NTFS）では、そのドライブの変わった分をすべて読む。
+    pub fn update_place(&self, place: &str) {
+        if let Some(drive) = self
+            .lock()
+            .drives
+            .iter_mut()
+            .find(|d| starts_with_drive(place, &d.name))
+        {
+            drive.places.push(place.to_owned());
+        }
+        self.wake.notify_all();
+    }
+
+    /// 前回から変わった分の更新の依頼。
+    pub fn update_soon(&self) {
         self.lock().drives.iter_mut().for_each(|d| d.due = true);
         self.wake.notify_all();
+    }
+
+    /// パスが検索の対象に入るかの判定。
+    pub fn covers(&self, path: &str) -> bool {
+        let rules = self.lock().settings.rules.clone();
+        let parent = path.rsplit_once('\\').map_or("", |(parent, _)| parent);
+        matches!(Scope::new(&rules).place(parent), Folder::Inside(_))
+    }
+
+    /// 削除と改名の反映。
+    ///
+    /// 更新の途中のときは、更新した索引にも反映する。
+    /// 検索を待たせないように、時間のかかる処理は状態を占有せずに行う。
+    pub fn change(&self, change: &Change) {
+        for drive in &mut self.lock().drives {
+            if starts_with_drive(change.from(), &drive.name) {
+                drive.edits.push(change.clone());
+            }
+        }
+        self.edit(change);
+    }
+
+    /// 索引への、削除と改名の取り込み。
+    pub(crate) fn edit(&self, change: &Change) {
+        let find = |state: &State| {
+            let mut drives = state.drives.iter();
+            drives.position(|drive| starts_with_drive(change.from(), &drive.name))
+        };
+        loop {
+            let (name, before, rules, known) = {
+                let state = self.lock();
+                let Some(at) = find(&state) else { return };
+                let drive = &state.drives[at];
+                let rules = state.settings.rules.clone();
+                let known = state.history.paths_in(&drive.name);
+                (drive.name.clone(), drive.index.clone(), rules, known)
+            };
+            let Some(index) = edit(&before, &Scope::new(&rules), &name, change) else {
+                return;
+            };
+            let opened = places(&index, &known);
+            let index = Arc::new(index);
+            let mut state = self.lock();
+            let Some(at) = find(&state) else { return };
+            let State {
+                drives, history, ..
+            } = &mut *state;
+            if Arc::ptr_eq(&drives[at].index, &before) {
+                drives[at].use_index(index, &known, opened, history);
+                return;
+            }
+        }
     }
 
     /// ドライブごとの索引の状態。
@@ -462,12 +558,7 @@ impl Engine {
     /// 検索を待たせないように、時間のかかる処理は状態を占有せずに行う。
     pub(crate) fn commit(&self, name: &str, index: Index, rules: &Rules) {
         let known = self.lock().history.paths_in(name);
-        let known: Vec<&str> = known.iter().map(String::as_str).collect();
-        let mut opened: Vec<(String, u32)> = index
-            .locate(&known)
-            .into_iter()
-            .map(|(path, id)| (path.to_owned(), id))
-            .collect();
+        let opened = places(&index, &known);
         let index = Arc::new(index);
 
         let mut state = self.lock();
@@ -484,20 +575,19 @@ impl Engine {
             drive.set_index(narrow(&index, &Scope::new(&settings.rules), name), history);
             return;
         }
-        let paths = history.paths_in(name);
-        let added: Vec<&str> = paths
-            .iter()
-            .map(String::as_str)
-            .filter(|path| !known.contains(path))
-            .collect();
-        opened.extend(
-            index
-                .locate(&added)
-                .into_iter()
-                .map(|(path, id)| (path.to_owned(), id)),
-        );
-        drive.opened = opened;
-        drive.index = index;
+        drive.use_index(index, &known, opened, history);
+    }
+
+    /// 更新している間にあった削除と改名の、更新した索引への反映。
+    pub(crate) fn catch_up(&self, name: &str) {
+        let edits = {
+            let mut state = self.lock();
+            let drive = state.drives.iter_mut().find(|d| d.name == name);
+            drive.map(|d| std::mem::take(&mut d.edits))
+        };
+        for change in edits.iter().flatten() {
+            self.edit(change);
+        }
     }
 
     /// 状態の占有。
@@ -530,6 +620,8 @@ impl Drive {
             name,
             wants_full: false,
             due: true,
+            places: Vec::new(),
+            edits: Vec::new(),
             checked: 0,
             index: Arc::default(),
             position: saved.position,
@@ -543,15 +635,30 @@ impl Drive {
 
     /// 索引の差し替え。
     fn set_index(&mut self, index: Index, history: &History) {
-        let paths = history.paths_in(&self.name);
-        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-        self.opened = index
-            .locate(&paths)
-            .into_iter()
-            .map(|(path, id)| (path.to_owned(), id))
-            .collect();
-        self.index = Arc::new(index);
+        self.use_index(Arc::new(index), &[], Vec::new(), history);
     }
+
+    /// 履歴の位置を先に調べた索引への差し替え。
+    fn use_index(
+        &mut self,
+        index: Arc<Index>,
+        known: &[String],
+        opened: Vec<(String, u32)>,
+        history: &History,
+    ) {
+        let mut added = history.paths_in(&self.name);
+        added.retain(|path| !known.contains(path));
+        self.opened = opened;
+        self.opened.extend(places(&index, &added));
+        self.index = index;
+    }
+}
+
+/// 索引の中での、パスの位置。
+fn places(index: &Index, paths: &[String]) -> Vec<(String, u32)> {
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let found = index.locate(&paths).into_iter();
+    found.map(|(path, id)| (path.to_owned(), id)).collect()
 }
 
 impl State {
@@ -840,6 +947,25 @@ mod tests {
         engine.apply(settings).unwrap();
         let state = engine.lock();
         assert!(state.drives[0].due && state.drives[0].wants_full);
+    }
+
+    #[test]
+    fn idx_11_a_change_during_an_update_survives_it() {
+        let (engine, _place) = engine("edit");
+        let rules = engine.settings().rules;
+        let read_before = (*engine.lock().drives[0].index).clone();
+        engine.change(&Change::Renamed {
+            from: "D:\\report.txt".into(),
+            to: "D:\\report-final.txt".into(),
+        });
+        engine.change(&Change::Removed("D:\\log".into()));
+        let expected = ["report-final.txt"];
+        assert_eq!(names(&engine, "report final"), expected);
+        assert_eq!(names(&engine, "bak"), ["c.bak"]);
+        engine.commit("D:", read_before, &rules);
+        engine.catch_up("D:");
+        assert_eq!(names(&engine, "report final"), expected);
+        assert_eq!(names(&engine, "bak"), ["c.bak"]);
     }
 
     #[test]

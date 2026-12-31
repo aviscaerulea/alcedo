@@ -1,17 +1,20 @@
 //! 検索バー。
 
 use crate::ui::icons::{Icons, Loaded};
-use crate::ui::shell::{self, IconKey};
-use crate::ui::theme::{Theme, font};
+use crate::ui::menu::{self, Action};
+use crate::ui::shell::{self, IconKey, SystemMenu};
+use crate::ui::theme::{Theme, buffered, font};
 use crate::ui::tray::{self, Tray};
 use crate::ui::{Target, settings, take, wide};
-use rapiq::engine::{Engine, Exclusion, Found};
+use rapiq::engine::{Change, Engine, Exclusion, Found};
+use rapiq::notices::{self, Notices};
 use rapiq::scope::extension;
 use rapiq::settings::Hotkey;
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -35,17 +38,22 @@ const WM_RESULTS: u32 = WM_APP + 4;
 const WM_ICON: u32 = WM_APP + 5;
 const WM_TRAY: u32 = WM_APP + 6;
 const WM_WARN: u32 = WM_APP + 7;
+const WM_CHANGED: u32 = WM_APP + 8;
+const WM_NOTICE: u32 = WM_APP + 9;
+const WM_APPLIED: u32 = WM_APP + 10;
+const WM_DELETED: u32 = WM_APP + 11;
 
 const HOTKEY: i32 = 1;
 const EDIT_ID: i32 = 100;
 const LIST_ID: i32 = 101;
+const RENAME_ID: i32 = 102;
 const LIMIT: usize = 200;
-const VISIBLE_ROWS: i32 = 8;
+const MOST_CHANGES: usize = 20;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 
 const WIDTH: i32 = 760;
 const BAR_HEIGHT: i32 = 58;
-const ROW_HEIGHT: i32 = 52;
+const ITEM_HEIGHT: i32 = 42;
 const NOTE_HEIGHT: i32 = 32;
 const MARGIN: i32 = 20;
 const TEXT_LEFT: i32 = 60;
@@ -84,6 +92,7 @@ pub struct Bar {
     window: HWND,
     edit: HWND,
     list: HWND,
+    rename: HWND,
     engine: Arc<Engine>,
     requests: Sender<Request>,
     number: Cell<u64>,
@@ -99,7 +108,18 @@ pub struct Bar {
     brushes: Cell<(HBRUSH, HBRUSH)>,
     tray: RefCell<Option<Tray>>,
     shown: Cell<bool>,
+    active: Cell<bool>,
     busy: Cell<bool>,
+    stays: Cell<bool>,
+    rows: Cell<i32>,
+    gap: Cell<i32>,
+    kept_row: Cell<Option<usize>>,
+    renaming: RefCell<Option<String>>,
+    system: RefCell<Option<Rc<SystemMenu>>>,
+    changes: RefCell<Vec<Change>>,
+    applying: Cell<bool>,
+    missed: Cell<bool>,
+    _notices: Notices,
     name: String,
 }
 
@@ -123,7 +143,7 @@ impl Bar {
             RegisterClassExW(&class);
             let title = wide(name);
             let window = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_COMPOSITED,
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 CLASS,
                 PCWSTR(title.as_ptr()),
                 WS_POPUP | WS_CLIPCHILDREN,
@@ -163,9 +183,17 @@ impl Bar {
             let list = child(
                 w!("LISTBOX"),
                 w!("検索結果"),
-                WINDOW_STYLE(list_style as u32) | WS_VSCROLL,
+                WINDOW_STYLE(list_style as u32) | WS_VSCROLL | WS_CLIPSIBLINGS,
                 LIST_ID,
             )?;
+            let rename = child(
+                w!("EDIT"),
+                w!(""),
+                WINDOW_STYLE(ES_AUTOHSCROLL as u32) | WS_BORDER,
+                RENAME_ID,
+            )?;
+            let _ = ShowWindow(rename, SW_HIDE);
+            let _ = SetWindowPos(rename, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOACTIVATE);
             let cue = wide("ファイル、フォルダー、アプリを検索");
             SendMessageW(
                 edit,
@@ -175,11 +203,14 @@ impl Bar {
             );
 
             let target = Target::new(window);
-            let theme = Theme::current();
+            let settings = engine.settings();
+            let theme = Theme::of(settings.color);
+            BufferedPaintInit()?;
             let bar: &'static Bar = Box::leak(Box::new(Bar {
                 window,
                 edit,
                 list,
+                rename,
                 requests: start_searching(engine.clone(), target),
                 engine,
                 number: Cell::new(0),
@@ -198,12 +229,29 @@ impl Bar {
                 )),
                 tray: RefCell::default(),
                 shown: Cell::new(false),
+                active: Cell::new(false),
                 busy: Cell::new(false),
+                stays: Cell::new(false),
+                rows: Cell::new(settings.visible_rows as i32),
+                gap: Cell::new(settings.row_gap as i32),
+                kept_row: Cell::new(None),
+                renaming: RefCell::default(),
+                system: RefCell::default(),
+                changes: RefCell::default(),
+                applying: Cell::new(false),
+                missed: Cell::new(false),
+                _notices: Notices::start(window, WM_NOTICE),
                 name: name.to_owned(),
             }));
             SetWindowLongPtrW(window, GWLP_USERDATA, std::ptr::from_ref(bar) as isize);
             let _ = SetWindowSubclass(edit, Some(edit_proc), 0, std::ptr::from_ref(bar) as usize);
             let _ = SetWindowSubclass(list, Some(list_proc), 0, std::ptr::from_ref(bar) as usize);
+            let _ = SetWindowSubclass(
+                rename,
+                Some(rename_proc),
+                0,
+                std::ptr::from_ref(bar) as usize,
+            );
             let round = DWMWCP_ROUND;
             let _ = DwmSetWindowAttribute(
                 window,
@@ -278,11 +326,29 @@ impl Bar {
     /// 検索バーの表示。
     fn show(&self) {
         self.reset();
-        let theme = Theme::current();
-        if theme != self.theme.get() {
-            self.theme.set(theme);
-            self.use_theme();
+        self.use_changes();
+        self.use_settings();
+        self.shown.set(true);
+        // SAFETY: 自分のウィンドウだけを渡す。
+        unsafe {
+            let _ = ShowWindow(self.window, SW_SHOW);
         }
+        self.focus();
+    }
+
+    /// 検索バーを前に出す処理。
+    fn focus(&self) {
+        // SAFETY: 自分のウィンドウだけを渡す。
+        unsafe {
+            let _ = SetForegroundWindow(self.window);
+            let _ = SetFocus(Some(self.edit));
+        }
+    }
+
+    /// 設定の、見た目と位置への反映。
+    fn use_settings(&self) {
+        let settings = self.engine.settings();
+        self.refresh_theme();
         // SAFETY: 自分のウィンドウと、呼び出しの間有効な受け取り先だけを渡す。
         unsafe {
             let mut cursor = POINT::default();
@@ -295,25 +361,47 @@ impl Bar {
             let _ = GetMonitorInfoW(monitor, &mut info);
             let (mut dpi, mut dpi_y) = (96, 96);
             let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+            self.gap.set(settings.row_gap as i32);
             self.use_dpi(dpi);
             let work = info.rcWork;
             let width = self.scale(WIDTH).min(work.right - work.left);
             let x = work.left + (work.right - work.left - width) / 2;
-            let y = work.top + (work.bottom - work.top) * 3 / 10;
+            let (top, rows) = fit(
+                work.bottom - work.top,
+                self.scale(BAR_HEIGHT + NOTE_HEIGHT),
+                self.row_height(),
+                settings.visible_rows as i32,
+            );
+            self.rows.set(rows);
             let _ = SetWindowPos(
                 self.window,
                 Some(HWND_TOPMOST),
                 x,
-                y,
+                work.top + top,
                 width,
                 self.height(),
                 SWP_NOACTIVATE,
             );
             self.layout();
-            self.shown.set(true);
-            let _ = ShowWindow(self.window, SW_SHOW);
-            let _ = SetForegroundWindow(self.window);
-            let _ = SetFocus(Some(self.edit));
+        }
+    }
+
+    /// 設定の変更の、表示中の検索バーへの反映。
+    pub fn settings_changed(&self) {
+        if self.is_visible() {
+            self.end_rename();
+            self.use_settings();
+            self.resize();
+        }
+    }
+
+    /// 今の配色への切り替え。
+    fn refresh_theme(&self) {
+        let theme = Theme::of(self.engine.settings().color);
+        if theme != self.theme.get() {
+            self.theme.set(theme);
+            self.use_theme();
+            self.redraw();
         }
     }
 
@@ -327,6 +415,10 @@ impl Bar {
 
     /// 入力と結果の消去。
     fn reset(&self) {
+        self.end_rename();
+        self.stays.set(false);
+        self.missed.set(false);
+        self.kept_row.set(None);
         self.engine.forget_undo();
         self.undoable.replace(None);
         self.open_when_ready.set(false);
@@ -344,10 +436,7 @@ impl Bar {
 
     /// 入力欄の文字列。
     fn text(&self) -> String {
-        let mut buffer = [0u16; 512];
-        // SAFETY: バッファの長さはスライスが持つ。
-        let length = unsafe { GetWindowTextW(self.edit, &mut buffer) };
-        String::from_utf16_lossy(&buffer[..length as usize])
+        window_text(self.edit)
     }
 
     /// 今の入力での検索の依頼。
@@ -363,9 +452,38 @@ impl Bar {
         }
     }
 
+    /// 索引が変わった後の、選んでいる行を保った検索のやり直し。
+    fn search_again(&self) {
+        if !self.is_visible() {
+            return;
+        }
+        if self.is_choosing() {
+            self.missed.set(true);
+        } else {
+            self.kept_row.set(self.selected_row());
+            self.search();
+        }
+    }
+
+    /// 選択中の結果をメニューか名前の入力欄で扱っていて、一覧を差し替えられないかの判定。
+    fn is_choosing(&self) -> bool {
+        self.busy.get() || self.renaming.borrow().is_some()
+    }
+
+    /// 一覧を差し替えられない間に見送った検索のやり直し。
+    fn search_missed(&self) {
+        if !self.is_choosing() && self.missed.take() {
+            self.search_again();
+        }
+    }
+
     /// 検索の結果の受け取り。
     fn receive(&self, results: Results) {
         if results.number != self.number.get() {
+            return;
+        }
+        if self.is_choosing() {
+            self.missed.set(true);
             return;
         }
         if self.undoable.borrow().is_none() {
@@ -385,25 +503,33 @@ impl Bar {
     /// 一覧の差し替え。
     fn fill(&self, found: Vec<Found>) {
         self.shown_number.set(self.number.get());
+        self.end_rename();
+        let row = self.kept_row.take().unwrap_or(0);
+        let row = row.min(found.len().saturating_sub(1));
+        let is_same = *self.results.borrow() == found;
         // SAFETY: 自分の子ウィンドウと、呼び出しの間有効な文字列だけを渡す。
         unsafe {
-            SendMessageW(self.list, WM_SETREDRAW, Some(WPARAM(0)), None);
-            SendMessageW(self.list, LB_RESETCONTENT, None, None);
-            for item in &found {
-                let text = wide(match item {
-                    Found::App(app) => &app.name,
-                    Found::File { path, .. } => path,
-                });
-                SendMessageW(
-                    self.list,
-                    LB_ADDSTRING,
-                    None,
-                    Some(LPARAM(text.as_ptr() as isize)),
-                );
+            if !is_same {
+                SendMessageW(self.list, WM_SETREDRAW, Some(WPARAM(0)), None);
+                SendMessageW(self.list, LB_RESETCONTENT, None, None);
+                for item in &found {
+                    let text = wide(match item {
+                        Found::App(app) => &app.name,
+                        Found::File { path, .. } => path,
+                    });
+                    SendMessageW(
+                        self.list,
+                        LB_ADDSTRING,
+                        None,
+                        Some(LPARAM(text.as_ptr() as isize)),
+                    );
+                }
+                self.results.replace(found);
+                SendMessageW(self.list, LB_SETCURSEL, Some(WPARAM(row)), None);
+                SendMessageW(self.list, WM_SETREDRAW, Some(WPARAM(1)), None);
+            } else if self.selected_row() != Some(row) {
+                SendMessageW(self.list, LB_SETCURSEL, Some(WPARAM(row)), None);
             }
-            self.results.replace(found);
-            SendMessageW(self.list, LB_SETCURSEL, Some(WPARAM(0)), None);
-            SendMessageW(self.list, WM_SETREDRAW, Some(WPARAM(1)), None);
         }
         self.resize();
     }
@@ -414,19 +540,30 @@ impl Bar {
         unsafe {
             let mut place = RECT::default();
             let _ = GetWindowRect(self.window, &mut place);
-            let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
-            let _ = SetWindowPos(
-                self.window,
-                None,
-                0,
-                0,
-                place.right - place.left,
-                self.height(),
-                flags,
-            );
-            self.layout();
-            let _ = InvalidateRect(Some(self.window), None, false);
-            let _ = InvalidateRect(Some(self.list), None, false);
+            let height = self.height();
+            if place.bottom - place.top != height {
+                let _ = SetWindowPos(
+                    self.window,
+                    None,
+                    0,
+                    0,
+                    place.right - place.left,
+                    height,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW,
+                );
+            }
+        }
+        self.layout();
+        self.redraw();
+    }
+
+    /// 枠と一覧の、その場での描き直し。
+    fn redraw(&self) {
+        let flags = RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE | RDW_NOCHILDREN;
+        // SAFETY: 自分のウィンドウだけを渡す。
+        unsafe {
+            let _ = RedrawWindow(Some(self.list), None, None, flags | RDW_FRAME);
+            let _ = RedrawWindow(Some(self.window), None, None, flags);
         }
     }
 
@@ -442,7 +579,12 @@ impl Bar {
 
     /// 一覧の高さ。
     fn list_height(&self) -> i32 {
-        (self.results.borrow().len() as i32).min(VISIBLE_ROWS) * self.scale(ROW_HEIGHT)
+        (self.results.borrow().len() as i32).min(self.rows.get()) * self.row_height()
+    }
+
+    /// 一覧の 1 行の高さ。
+    fn row_height(&self) -> i32 {
+        self.scale(ITEM_HEIGHT + self.gap.get())
     }
 
     /// 入力欄と一覧の配置。
@@ -454,22 +596,10 @@ impl Bar {
             let height = self.scale(INPUT_FONT) * 3 / 2;
             let left = self.scale(TEXT_LEFT);
             let top = (self.scale(BAR_HEIGHT) - height) / 2;
-            let _ = MoveWindow(
-                self.edit,
-                left,
-                top,
-                area.right - left - self.scale(MARGIN),
-                height,
-                true,
-            );
-            let _ = MoveWindow(
-                self.list,
-                0,
-                self.scale(BAR_HEIGHT),
-                area.right,
-                self.list_height(),
-                true,
-            );
+            let width = area.right - left - self.scale(MARGIN);
+            place(self.edit, left, top, width, height);
+            let top = self.scale(BAR_HEIGHT);
+            place(self.list, 0, top, area.right, self.list_height());
         }
     }
 
@@ -484,13 +614,19 @@ impl Bar {
             self.fonts.replace(Fonts::new(dpi));
         }
         let fonts = self.fonts.borrow();
-        let row = ROW_HEIGHT * dpi as i32 / 96;
+        let row = self.row_height();
         // SAFETY: 自分の子ウィンドウと、`self` が持つフォントだけを渡す。
         unsafe {
             SendMessageW(
                 self.edit,
                 WM_SETFONT,
                 Some(WPARAM(fonts.input.0 as usize)),
+                None,
+            );
+            SendMessageW(
+                self.rename,
+                WM_SETFONT,
+                Some(WPARAM(fonts.name.0 as usize)),
                 None,
             );
             SendMessageW(
@@ -529,14 +665,24 @@ impl Bar {
         }
     }
 
-    /// 選択中の結果。
-    fn selected(&self) -> Option<Found> {
+    /// 選択中の行。
+    fn selected_row(&self) -> Option<usize> {
         // SAFETY: 自分の子ウィンドウだけを渡す。
         let at = unsafe { SendMessageW(self.list, LB_GETCURSEL, None, None) }.0;
-        self.results
-            .borrow()
-            .get(usize::try_from(at).ok()?)
-            .cloned()
+        usize::try_from(at).ok()
+    }
+
+    /// 選択中の結果。
+    fn selected(&self) -> Option<Found> {
+        self.results.borrow().get(self.selected_row()?).cloned()
+    }
+
+    /// 選択中のファイルかフォルダーのパス。
+    fn selected_path(&self) -> Option<String> {
+        match self.selected()? {
+            Found::File { path, .. } => Some(path),
+            Found::App(_) => None,
+        }
     }
 
     /// 選択の移動。
@@ -561,9 +707,16 @@ impl Bar {
             self.open_when_ready.set(true);
             return;
         }
-        let Some(found) = self.selected() else { return };
+        if let Some(found) = self.selected() {
+            self.open(found);
+        }
+    }
+
+    /// 結果を開く処理。
+    fn open(&self, found: Found) {
         let engine = self.engine.clone();
-        self.run(move || {
+        self.stays.set(true);
+        self.run(true, move || {
             shell::open(&found).map_err(|e| format!("「{}」を開けません：{e}", found.name()))?;
             engine
                 .opened(&found)
@@ -573,15 +726,107 @@ impl Bar {
 
     /// 選択中のファイルの、フォルダーの中での表示。
     fn reveal_selected(&self) {
-        if let Some(Found::File { path, .. }) = self.selected() {
-            self.run(move || {
+        if let Some(path) = self.selected_path() {
+            self.stays.set(true);
+            self.run(false, move || {
                 shell::reveal(&path).map_err(|e| format!("「{path}」を表示できません：{e}"))
             });
         }
     }
 
-    /// 検索バーを閉じて行う、裏での処理。
-    fn run(&self, work: impl FnOnce() -> std::result::Result<(), String> + Send + 'static) {
+    /// 選択中のファイルの、ごみ箱への移動。
+    fn delete_selected(&self) {
+        let Some(path) = self.selected_path() else {
+            return;
+        };
+        let (engine, target) = (self.engine.clone(), self.target());
+        self.stays.set(true);
+        self.run(false, move || {
+            let deleted = shell::delete(target.window(), &path);
+            target.post(WM_DELETED);
+            if deleted.map_err(|e| format!("「{path}」を削除できません：{e}"))? {
+                engine.change(&Change::Removed(path));
+                target.post(WM_CHANGED);
+            }
+            Ok(())
+        });
+    }
+
+    /// 選択中の行の上での、名前の入力の開始。
+    fn start_rename(&self) {
+        let Some(path) = self.selected_path() else {
+            return;
+        };
+        let name = path.rsplit('\\').next().unwrap_or(&path);
+        let stem = match self.selected() {
+            Some(Found::File { folder: false, .. }) => name.rsplit_once('.').map(|(stem, _)| stem),
+            _ => None,
+        };
+        let stem = stem.filter(|stem| !stem.is_empty()).unwrap_or(name);
+        let row = self.row_place(self.selected_row().unwrap_or(0));
+        // SAFETY: 自分の子ウィンドウと、呼び出しの間有効な文字列だけを渡す。
+        unsafe {
+            let mut area = RECT::default();
+            let _ = GetClientRect(self.list, &mut area);
+            let height = self.scale(NAME_FONT) * 3 / 2 + self.scale(4);
+            let left = self.scale(TEXT_LEFT) - self.scale(4);
+            let top = self.scale(BAR_HEIGHT) + (row.top + row.bottom - height) / 2;
+            let width = area.right - left - self.scale(MARGIN);
+            place(self.rename, left, top, width, height);
+            let _ = SetWindowTextW(self.rename, PCWSTR(wide(name).as_ptr()));
+            let end = stem.encode_utf16().count() as isize;
+            SendMessageW(self.rename, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(end)));
+            let _ = ShowWindow(self.rename, SW_SHOW);
+            let _ = SetFocus(Some(self.rename));
+        }
+        self.renaming.replace(Some(path));
+    }
+
+    /// 名前の入力の終了。
+    fn end_rename(&self) {
+        if self.renaming.take().is_some() {
+            // SAFETY: 自分のウィンドウだけを渡す。
+            unsafe {
+                let _ = ShowWindow(self.rename, SW_HIDE);
+                if self.active.get() {
+                    let _ = SetFocus(Some(self.edit));
+                }
+            }
+            self.search_missed();
+        }
+    }
+
+    /// 入力した名前への変更。
+    fn finish_rename(&self) {
+        let Some(from) = self.renaming.borrow().clone() else {
+            return;
+        };
+        let to = match renamed(&from, &window_text(self.rename)) {
+            Ok(to) => to,
+            Err(problem) => return self.set_note(problem.to_owned()),
+        };
+        self.end_rename();
+        if to == from {
+            return;
+        }
+        let (engine, target) = (self.engine.clone(), self.target());
+        self.run(false, move || {
+            shell::rename(&from, &to)
+                .map_err(|e| format!("「{from}」の名前を変更できません：{e}"))?;
+            engine.change(&Change::Renamed { from, to });
+            target.post(WM_CHANGED);
+            Ok(())
+        });
+    }
+
+    /// 結果への操作の、裏での処理。
+    ///
+    /// `opens` は開く操作かどうかで、検索バーを閉じるかは設定に従う。
+    fn run(
+        &self,
+        opens: bool,
+        work: impl FnOnce() -> std::result::Result<(), String> + Send + 'static,
+    ) {
         // SAFETY: 前面に出る権利をほかのアプリへ譲るだけで、ポインタを渡さない。
         let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
         let target = self.target();
@@ -591,16 +836,34 @@ impl Bar {
                 target.send(WM_WARN, text);
             }
         });
-        self.hide();
+        self.finish(opens);
+    }
+
+    /// 結果を操作した後の処理。設定に従って閉じたとき `true` を返す。
+    fn finish(&self, opens: bool) -> bool {
+        let closes = self.engine.settings().close_after.closes(opens);
+        if closes {
+            self.hide();
+        }
+        closes
+    }
+
+    /// 文字列のコピー。
+    fn copy(&self, text: &str) {
+        match shell::copy(self.window, text) {
+            Ok(()) => {
+                if !self.finish(false) {
+                    self.set_note(format!("コピーしました：{text}"));
+                }
+            }
+            Err(e) => self.set_note(format!("コピーできません：{e}")),
+        }
     }
 
     /// 選択中のもののフルパスのコピー。
     fn copy_selected(&self) {
-        if let Some(Found::File { path, .. }) = self.selected() {
-            match shell::copy(self.window, &path) {
-                Ok(()) => self.hide(),
-                Err(e) => self.set_note(format!("コピーできません：{e}")),
-            }
+        if let Some(path) = self.selected_path() {
+            self.copy(&path);
         }
     }
 
@@ -610,59 +873,52 @@ impl Bar {
         self.resize();
     }
 
-    /// 除外の候補のメニュー。
+    /// 選択中の結果への操作のメニュー。
     ///
     /// `at` は表示する位置（画面の座標）で、`None` のとき選択中の行の下とする。
-    fn offer_exclusions(&self, at: Option<POINT>) {
+    fn open_menu(&self, at: Option<POINT>) {
         let Some(found) = self.selected() else { return };
+        let Ok(system) = SystemMenu::new(self.window, &found) else {
+            return;
+        };
+        let system = Rc::new(system);
         let choices = self.engine.exclusions(&found);
-        if choices.is_empty() {
-            return;
-        }
         let at = at.unwrap_or_else(|| self.below_selection());
-        // SAFETY: 作ったメニューはここで破棄し、文字列は呼び出しの間有効である。
-        let chosen = unsafe {
-            let Ok(menu) = CreatePopupMenu() else { return };
-            let shown = |text: &str| text.replace('&', "&&");
-            for (number, (choice, count)) in choices.iter().enumerate() {
-                let text = match choice {
-                    Exclusion::Path(path) => {
-                        format!(
-                            "&{} このフォルダーを除外：{}\t-{count} 件",
-                            number + 1,
-                            shown(path)
-                        )
-                    }
-                    Exclusion::Name(name) => {
-                        format!(
-                            "&{} 「{}」という名前のフォルダーをすべて除外\t-{count} 件",
-                            number + 1,
-                            shown(name)
-                        )
-                    }
-                    Exclusion::Extension(extension) => {
-                        format!(
-                            "&{} 拡張子「.{}」をすべて除外\t-{count} 件",
-                            number + 1,
-                            shown(extension)
-                        )
-                    }
-                };
-                let _ = AppendMenuW(menu, MF_STRING, number + 1, PCWSTR(wide(&text).as_ptr()));
+        self.system.replace(Some(system.clone()));
+        self.busy.set(true);
+        let is_app = matches!(found, Found::App(_));
+        let action = menu::choose(self.window, at, is_app, &choices, &system);
+        self.system.replace(None);
+        match action {
+            Some(Action::Open) => self.open(found.clone()),
+            Some(Action::Reveal) => self.reveal_selected(),
+            Some(Action::CopyPath) => self.copy_selected(),
+            Some(Action::CopyName) => self.copy(found.name()),
+            Some(Action::Rename) => self.start_rename(),
+            Some(Action::Delete) => self.delete_selected(),
+            Some(Action::Exclude(at)) => {
+                if let Some((choice, count)) = choices.get(at) {
+                    self.exclude(choice, *count);
+                }
             }
-            self.busy.set(true);
-            let flags = TPM_RETURNCMD | TPM_NONOTIFY;
-            let chosen = TrackPopupMenu(menu, flags, at.x, at.y, None, self.window, None).0;
-            self.busy.set(false);
-            let _ = DestroyMenu(menu);
-            chosen
-        };
-        let Some((choice, count)) = (chosen as usize)
-            .checked_sub(1)
-            .and_then(|n| choices.get(n))
-        else {
-            return;
-        };
+            Some(Action::System(id)) => {
+                self.stays.set(true);
+                if let Err(e) = system.invoke(id, at) {
+                    self.stays.set(false);
+                    if e.code() != ERROR_CANCELLED.to_hresult() {
+                        self.warn(&format!("「{}」を操作できません：{e}", found.name()));
+                    }
+                }
+                self.finish(false);
+            }
+            None => {}
+        }
+        self.busy.set(false);
+        self.search_missed();
+    }
+
+    /// 除外の追加。
+    fn exclude(&self, choice: &Exclusion, count: usize) {
         match self.engine.exclude(choice) {
             Ok(()) => {
                 self.undoable.replace(Some(choice.clone()));
@@ -676,24 +932,64 @@ impl Bar {
         }
     }
 
-    /// 選択中の行の下の位置（画面の座標）。
-    fn below_selection(&self) -> POINT {
-        let mut row = RECT::default();
-        let mut at = POINT::default();
+    /// 一覧の中での、行の位置。
+    fn row_place(&self, row: usize) -> RECT {
+        let mut place = RECT::default();
         // SAFETY: 自分の子ウィンドウと、呼び出しの間有効な受け取り先だけを渡す。
         unsafe {
-            let selected = SendMessageW(self.list, LB_GETCURSEL, None, None).0 as usize;
             SendMessageW(
                 self.list,
                 LB_GETITEMRECT,
-                Some(WPARAM(selected)),
-                Some(LPARAM((&raw mut row) as isize)),
-            );
-            at.x = self.scale(TEXT_LEFT);
-            at.y = row.bottom;
-            let _ = ClientToScreen(self.list, &mut at);
-        }
+                Some(WPARAM(row)),
+                Some(LPARAM((&raw mut place) as isize)),
+            )
+        };
+        place
+    }
+
+    /// 選択中の行の下の位置（画面の座標）。
+    fn below_selection(&self) -> POINT {
+        let mut at = POINT {
+            x: self.scale(TEXT_LEFT),
+            y: self.row_place(self.selected_row().unwrap_or(0)).bottom,
+        };
+        // SAFETY: 自分の子ウィンドウと、呼び出しの間有効な受け取り先だけを渡す。
+        let _ = unsafe { ClientToScreen(self.list, &mut at) };
         at
+    }
+
+    /// ほかのアプリでの改名と削除の受け取り。
+    ///
+    /// 閉じている間は CPU を使わないように、次に開くまで反映を待つ。
+    fn notice(&self, change: Change) {
+        if !self.engine.covers(change.from()) {
+            return;
+        }
+        self.changes.borrow_mut().push(change);
+        if self.is_visible() || self.changes.borrow().len() > MOST_CHANGES {
+            self.use_changes();
+        }
+    }
+
+    /// 受け取った改名と削除の、索引への反映。
+    fn use_changes(&self) {
+        if self.applying.get() {
+            return;
+        }
+        let changes = self.changes.take();
+        if changes.is_empty() {
+            return;
+        }
+        if changes.len() > MOST_CHANGES {
+            self.engine.update_soon();
+            return;
+        }
+        let (engine, target) = (self.engine.clone(), self.target());
+        self.applying.set(true);
+        std::thread::spawn(move || {
+            changes.iter().for_each(|change| engine.change(change));
+            target.post(WM_APPLIED);
+        });
     }
 
     /// 直前の除外の取り消し。
@@ -720,7 +1016,8 @@ impl Bar {
         if message == WM_SYSKEYDOWN {
             match key {
                 VK_C => self.copy_selected(),
-                VK_X => self.offer_exclusions(None),
+                VK_X => self.open_menu(None),
+                VK_DELETE => self.delete_selected(),
                 _ => return false,
             }
             return true;
@@ -731,8 +1028,9 @@ impl Bar {
             VK_RETURN => self.open_selected(),
             VK_UP => self.move_selection(-1),
             VK_DOWN => self.move_selection(1),
-            VK_PRIOR => self.move_selection(-VISIBLE_ROWS),
-            VK_NEXT => self.move_selection(VISIBLE_ROWS),
+            VK_PRIOR => self.move_selection(-self.rows.get()),
+            VK_NEXT => self.move_selection(self.rows.get()),
+            VK_F2 => self.start_rename(),
             VK_Z if control && self.undoable.borrow().is_some() => self.undo(),
             _ => return false,
         }
@@ -779,14 +1077,23 @@ impl Bar {
 
     /// 検索バーの枠の中の描画。
     fn paint(&self) {
-        let theme = self.theme.get();
-        let fonts = self.fonts.borrow();
         // SAFETY: 描画の開始と終了の間だけ、受け取った描画先を使う。
         unsafe {
             let mut paint = PAINTSTRUCT::default();
-            let canvas = BeginPaint(self.window, &mut paint);
+            let screen = BeginPaint(self.window, &mut paint);
             let mut area = RECT::default();
             let _ = GetClientRect(self.window, &mut area);
+            buffered(screen, &area, |canvas| self.paint_frame(canvas, area));
+            let _ = EndPaint(self.window, &paint);
+        }
+    }
+
+    /// 枠の中身の描画。
+    fn paint_frame(&self, canvas: HDC, area: RECT) {
+        let theme = self.theme.get();
+        let fonts = self.fonts.borrow();
+        // SAFETY: 渡された描画先に、枠の範囲だけを描く。
+        unsafe {
             FillRect(canvas, &area, self.brushes.get().0);
             SetBkMode(canvas, TRANSPARENT);
             let bar = RECT {
@@ -818,14 +1125,41 @@ impl Bar {
                 };
                 draw(canvas, note, place, fonts.path, theme.muted, DT_LEFT);
             }
-            let _ = EndPaint(self.window, &paint);
+        }
+    }
+
+    /// 一覧の描画。
+    fn paint_list(&self) {
+        // SAFETY: 描画の開始と終了の間だけ、受け取った描画先を使う。
+        unsafe {
+            let mut paint = PAINTSTRUCT::default();
+            let screen = BeginPaint(self.list, &mut paint);
+            let mut area = RECT::default();
+            let _ = GetClientRect(self.list, &mut area);
+            let first = SendMessageW(self.list, LB_GETTOPINDEX, None, None).0 as usize;
+            let height = self.row_height();
+            let selected = self.selected_row();
+            buffered(screen, &area, |canvas| {
+                FillRect(canvas, &area, self.brushes.get().0);
+                let rows = (area.bottom + height - 1) / height;
+                for at in 0..rows {
+                    let row = first + at as usize;
+                    let place = RECT {
+                        top: at * height,
+                        bottom: (at + 1) * height,
+                        ..area
+                    };
+                    self.paint_row(canvas, place, row, selected == Some(row));
+                }
+            });
+            let _ = EndPaint(self.list, &paint);
         }
     }
 
     /// 一覧の 1 行の描画。
-    fn paint_row(&self, row: &DRAWITEMSTRUCT) {
+    fn paint_row(&self, canvas: HDC, place: RECT, row: usize, is_selected: bool) {
         let results = self.results.borrow();
-        let Some(found) = results.get(row.itemID as usize) else {
+        let Some(found) = results.get(row) else {
             return;
         };
         let theme = self.theme.get();
@@ -842,7 +1176,6 @@ impl Bar {
                 },
             ),
         };
-        let place = row.rcItem;
         let middle = (place.top + place.bottom) / 2;
         let text = RECT {
             left: self.scale(TEXT_LEFT),
@@ -851,17 +1184,16 @@ impl Bar {
         };
         // SAFETY: 渡された描画先に、この行の範囲だけを描く。
         unsafe {
-            let is_selected = row.itemState.0 & ODS_SELECTED.0 != 0;
             FillRect(
-                row.hDC,
+                canvas,
                 &place,
                 if is_selected { selected } else { background },
             );
-            SetBkMode(row.hDC, TRANSPARENT);
+            SetBkMode(canvas, TRANSPARENT);
             if let Some(icon) = self.icons.get(key) {
                 let size = self.scale(ICON_SIZE);
                 let _ = DrawIconEx(
-                    row.hDC,
+                    canvas,
                     self.scale(MARGIN),
                     middle - size / 2,
                     icon,
@@ -872,14 +1204,15 @@ impl Bar {
                     DI_NORMAL,
                 );
             }
-            let gap = self.scale(5);
+            let half = self.scale(ITEM_HEIGHT) / 2;
+            let border = self.scale(5) / 2;
             let name = RECT {
-                top: place.top + gap,
-                bottom: middle + gap / 2,
+                top: middle - half,
+                bottom: middle + border,
                 ..text
             };
             draw(
-                row.hDC,
+                canvas,
                 found.name(),
                 name,
                 fonts.name,
@@ -887,12 +1220,12 @@ impl Bar {
                 DT_END_ELLIPSIS,
             );
             let path = RECT {
-                top: middle + gap / 2,
-                bottom: place.bottom - gap,
+                top: middle + border,
+                bottom: middle + half,
                 ..text
             };
             draw(
-                row.hDC,
+                canvas,
                 detail,
                 path,
                 fonts.path,
@@ -950,6 +1283,45 @@ fn draw(
     }
 }
 
+/// 検索バーの上端の位置と、一度に見せる件数。
+///
+/// 画面の下にはみ出すときは上へずらし、それでも収まらなければ件数を減らす。
+fn fit(screen: i32, fixed: i32, row: i32, rows: i32) -> (i32, i32) {
+    let bottom_margin = screen - fixed - row * rows;
+    if bottom_margin < 0 {
+        return (0, ((screen - fixed) / row).max(1));
+    }
+    ((screen * 3 / 10).min(bottom_margin), rows)
+}
+
+/// 名前を変えた後のパス。名前に使えない文字列の場合は、その理由を返す。
+fn renamed(path: &str, name: &str) -> std::result::Result<String, &'static str> {
+    let name = name.trim_start().trim_end_matches([' ', '.']);
+    if name.is_empty() {
+        return Err("名前を入力してください。");
+    }
+    if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
+        return Err("名前に \\ / : * ? \" < > | は使えません。");
+    }
+    let parent = path.rsplit_once('\\').map_or("", |(parent, _)| parent);
+    Ok(format!("{parent}\\{name}"))
+}
+
+/// 部品の文字列。
+fn window_text(window: HWND) -> String {
+    let mut buffer = [0u16; 512];
+    // SAFETY: バッファの長さはスライスが持つ。
+    let length = unsafe { GetWindowTextW(window, &mut buffer) };
+    String::from_utf16_lossy(&buffer[..length as usize])
+}
+
+/// 部品の、描き直しを伴わない配置。
+fn place(control: HWND, left: i32, top: i32, width: i32, height: i32) {
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW;
+    // SAFETY: 自分のウィンドウだけを渡す。
+    let _ = unsafe { SetWindowPos(control, None, left, top, width, height, flags) };
+}
+
 /// 検索を行うスレッドの開始。
 ///
 /// 依頼がたまったときは、最後の 1 件だけを処理する。
@@ -1004,18 +1376,32 @@ unsafe extern "system" fn window_proc(
         // SAFETY: 受け取った引数をそのまま渡す。
         return unsafe { DefWindowProcW(window, message, wparam, lparam) };
     };
+    let system = bar.system.borrow().clone();
+    if let Some(result) = system.and_then(|menu| menu.handle(message, wparam, lparam)) {
+        return result;
+    }
     match message {
         WM_HOTKEY | WM_OPEN => {
-            if bar.is_visible() {
+            if !bar.is_visible() {
+                bar.show();
+            } else if bar.active.get() {
                 bar.hide();
             } else {
-                bar.show();
+                bar.focus();
             }
         }
         WM_ACTIVATE if low(wparam.0 as isize) == WA_INACTIVE => {
-            if !bar.busy.get() && bar.is_visible() {
+            bar.active.set(false);
+            let stays = bar.busy.get() || bar.stays.get() || !bar.engine.settings().close_on_blur;
+            if !stays && bar.is_visible() {
                 bar.hide();
             }
+        }
+        WM_ACTIVATE => {
+            bar.active.set(true);
+            bar.stays.set(false);
+            // SAFETY: 自分の子ウィンドウだけを渡す。
+            let _ = unsafe { SetFocus(Some(bar.edit)) };
         }
         WM_COMMAND
             if low(wparam.0 as isize) == EDIT_ID as u32 && wparam.0 as u32 >> 16 == EN_CHANGE =>
@@ -1033,14 +1419,37 @@ unsafe extern "system" fn window_proc(
             // SAFETY: 自分の子ウィンドウだけを渡す。
             let _ = unsafe { InvalidateRect(Some(bar.list), None, false) };
         }
-        // SAFETY: `Bar::run` が同じ型の値を送っている。
-        WM_WARN => bar.warn(&unsafe { take::<String>(lparam) }),
+        WM_WARN => {
+            bar.stays.set(false);
+            // SAFETY: `Bar::run` が同じ型の値を送っている。
+            bar.warn(&unsafe { take::<String>(lparam) });
+        }
         WM_UPDATED => {
             settings::refresh();
             if bar.is_visible() && bar.results.borrow().is_empty() {
                 bar.search();
             }
         }
+        WM_CHANGED => {
+            settings::refresh();
+            bar.search_again();
+        }
+        WM_APPLIED => {
+            bar.applying.set(false);
+            settings::refresh();
+            bar.search_again();
+            if bar.is_visible() {
+                bar.use_changes();
+            }
+        }
+        WM_DELETED => bar.stays.set(false),
+        WM_NOTICE => {
+            // SAFETY: `Notices` に渡したメッセージの引数を、そのまま渡す。
+            if let Some(change) = unsafe { notices::read(wparam, lparam) } {
+                bar.notice(change);
+            }
+        }
+        WM_SETTINGCHANGE => bar.refresh_theme(),
         WM_TRAY => match low(lparam.0) {
             NIN_SELECT | NIN_KEYSELECT => settings::open(bar),
             WM_CONTEXTMENU => bar.tray_menu(),
@@ -1055,8 +1464,14 @@ unsafe extern "system" fn window_proc(
         WM_ERASEBKGND => return LRESULT(1),
         WM_SYSCOMMAND if wparam.0 as u32 & 0xFFF0 == SC_KEYMENU => {}
         WM_DRAWITEM => {
-            // SAFETY: Windows は、このメッセージで有効な構造体を渡す。
-            bar.paint_row(unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) });
+            // SAFETY: Windows は、このメッセージで有効な構造体と描画先を渡す。
+            unsafe {
+                let row = &*(lparam.0 as *const DRAWITEMSTRUCT);
+                let is_selected = row.itemState.0 & ODS_SELECTED.0 != 0;
+                buffered(row.hDC, &row.rcItem, |canvas| {
+                    bar.paint_row(canvas, row.rcItem, row.itemID as usize, is_selected);
+                });
+            }
             return LRESULT(1);
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
@@ -1095,8 +1510,12 @@ unsafe extern "system" fn edit_proc(
     const ESCAPE: usize = 0x1B;
     const CONTROL_ENTER: usize = 0x0A;
     const UNDO: usize = 0x1A;
+    const REPEATED: isize = 1 << 30;
     match message {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if lparam.0 & REPEATED == 0 {
+                bar.stays.set(false);
+            }
             let handled = bar.key(message, wparam.0 as u16);
             bar.key_handled.set(handled);
             if handled {
@@ -1104,6 +1523,10 @@ unsafe extern "system" fn edit_proc(
             }
             // SAFETY: 受け取った引数をそのまま渡す。
             unsafe { DefSubclassProc(window, message, wparam, lparam) }
+        }
+        WM_CONTEXTMENU if lparam.0 == -1 => {
+            bar.open_menu(None);
+            LRESULT(0)
         }
         WM_SYSCHAR => LRESULT(0),
         WM_CHAR if matches!(wparam.0, ENTER | ESCAPE | CONTROL_ENTER) => LRESULT(0),
@@ -1140,14 +1563,70 @@ unsafe extern "system" fn list_proc(
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => LRESULT(0),
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            bar.paint_list();
+            LRESULT(0)
+        }
         WM_RBUTTONUP => {
             let mut at = point(lparam);
             // SAFETY: 自分の子ウィンドウと、呼び出しの間有効な値だけを渡す。
             let _ = unsafe { ClientToScreen(window, &mut at) };
-            bar.offer_exclusions(Some(at));
+            bar.open_menu(Some(at));
             LRESULT(0)
         }
         // SAFETY: 受け取った引数をそのまま渡す。
         _ => unsafe { DefSubclassProc(window, message, wparam, lparam) },
+    }
+}
+
+/// 名前の入力欄のメッセージの処理。
+unsafe extern "system" fn rename_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    bar: usize,
+) -> LRESULT {
+    // SAFETY: 値は `Bar::create` が渡した、終了まで有効な参照である。
+    let bar = unsafe { &*(bar as *const Bar) };
+    const ENTER: usize = 0x0D;
+    const ESCAPE: usize = 0x1B;
+    match message {
+        WM_KEYDOWN if wparam.0 == ENTER => bar.finish_rename(),
+        WM_KEYDOWN if wparam.0 == ESCAPE => bar.end_rename(),
+        WM_CHAR if matches!(wparam.0, ENTER | ESCAPE) => {}
+        WM_KILLFOCUS => {
+            // SAFETY: 受け取った引数をそのまま渡す。
+            let result = unsafe { DefSubclassProc(window, message, wparam, lparam) };
+            bar.end_rename();
+            return result;
+        }
+        // SAFETY: 受け取った引数をそのまま渡す。
+        _ => return unsafe { DefSubclassProc(window, message, wparam, lparam) },
+    }
+    LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_9_moves_up_then_shows_fewer_rows() {
+        assert_eq!(fit(1000, 90, 52, 10), (300, 10));
+        assert_eq!(fit(800, 90, 52, 10), (190, 10));
+        assert_eq!(fit(400, 90, 52, 10), (0, 5));
+        assert_eq!(fit(50, 90, 52, 10), (0, 1));
+    }
+
+    #[test]
+    fn act_4_accepts_only_names_windows_allows() {
+        let path = "C:\\資料\\a.txt";
+        assert_eq!(renamed(path, "b.txt").unwrap(), "C:\\資料\\b.txt");
+        assert_eq!(renamed(path, " b. ").unwrap(), "C:\\資料\\b");
+        assert!(renamed(path, "..\\b.txt").is_err() && renamed(path, "a:b").is_err());
+        assert!(renamed(path, " . ").is_err());
     }
 }

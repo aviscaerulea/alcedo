@@ -10,20 +10,27 @@ mod ui;
 
 use rapiq::engine::Engine;
 use rapiq::priority::favor_speed;
+use rapiq::remote;
 use rapiq::updater::{self, Outside};
 use std::env;
 use std::error::Error;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 use ui::{bar, settings, shell, wide};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{
     CreateMutexW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
+
+const LONGEST_WAIT: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(50);
 
 fn main() -> ExitCode {
     let name = env::var("RAPIQ_NAME").unwrap_or_else(|_| "rapiq".to_owned());
@@ -50,14 +57,20 @@ fn run(name: &str) -> Result<(), Box<dyn Error>> {
     let quit = env::args()
         .nth(1)
         .is_some_and(|argument| argument == "--quit");
-    // SAFETY: 渡した文字列は呼び出しの間有効である。
-    let running = unsafe {
-        let _alone: HANDLE = CreateMutexW(None, false, &HSTRING::from(format!("Local\\{name}")))?;
-        GetLastError() == ERROR_ALREADY_EXISTS
+    let start = Instant::now();
+    let _alone = loop {
+        if let Some(alone) = claim(name)? {
+            break alone;
+        }
+        // SAFETY: 渡した文字列は呼び出しの間有効である。
+        if let Ok(window) = unsafe { FindWindowW(bar::CLASS, &HSTRING::from(name)) } {
+            return Ok(tell_running(window, quit)?);
+        }
+        if start.elapsed() > LONGEST_WAIT {
+            return Err("起動済みの rapiq が応答しません。".into());
+        }
+        sleep(POLL);
     };
-    if running {
-        return Ok(tell_running(name, quit)?);
-    }
     if quit {
         return Ok(());
     }
@@ -73,9 +86,12 @@ fn run(name: &str) -> Result<(), Box<dyn Error>> {
     let engine = Arc::new(
         Engine::open(&folder).map_err(|e| format!("「{}」を読めません：{e}", folder.display()))?,
     );
-    shell::initialize();
+    shell::initialize_window_thread();
     let bar = bar::Bar::create(engine.clone(), name)?;
     bar.use_hotkey(engine.settings().hotkey);
+    if let Err(e) = remote::serve(name, engine.clone()) {
+        bar.warn(&format!("rapiq-cli からの検索を受け付けられません：{e}"));
+    }
 
     let (target, apps) = (bar.target(), engine.clone());
     std::thread::spawn(move || {
@@ -108,13 +124,25 @@ fn run(name: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// 起動の権利の取得。
+///
+/// 起動済みの rapiq があるときは `None` を返す。返したハンドルは、終了するまで保つ。
+fn claim(name: &str) -> windows::core::Result<Option<OwnedHandle>> {
+    // SAFETY: 渡した文字列は呼び出しの間有効で、作ったハンドルにはほかに所有者がいない。
+    unsafe {
+        let mutex = CreateMutexW(None, false, &HSTRING::from(format!("Local\\{name}")))?;
+        let is_running = GetLastError() == ERROR_ALREADY_EXISTS;
+        let mutex = OwnedHandle::from_raw_handle(mutex.0);
+        Ok((!is_running).then_some(mutex))
+    }
+}
+
 /// 起動済みの rapiq への合図。
 ///
 /// `quit` のとき終了させ、終わるまで待つ。
-fn tell_running(name: &str, quit: bool) -> windows::core::Result<()> {
-    // SAFETY: 渡した文字列と受け取り先は呼び出しの間有効である。
+fn tell_running(window: HWND, quit: bool) -> windows::core::Result<()> {
+    // SAFETY: 受け取り先は呼び出しの間有効で、ウィンドウがなければ失敗するだけである。
     unsafe {
-        let window = FindWindowW(bar::CLASS, &HSTRING::from(name))?;
         let mut process = 0;
         GetWindowThreadProcessId(window, Some(&mut process));
         let _ = AllowSetForegroundWindow(process);

@@ -26,7 +26,7 @@ from xml.sax.saxutils import escape
 
 NAME = "rapiq"
 BUILT = Path(__file__).parent.parent / "target" / "release"
-PROGRAMS = ["rapiq.exe", "rapiq-indexer.exe"]
+PROGRAMS = ["rapiq.exe", "rapiq-indexer.exe", "rapiq-cli.exe"]
 FOLDER = Path(os.environ["ProgramFiles"]) / NAME
 DATA = Path(os.environ["LOCALAPPDATA"]) / NAME
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"

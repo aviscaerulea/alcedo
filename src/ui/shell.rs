@@ -1,24 +1,33 @@
 //! Windows のシェルとのやり取り。
 
+use crate::ui::menu::FIRST_SYSTEM;
 use crate::ui::wide;
 use rapiq::engine::{App, Found};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use windows::Win32::Foundation::{HANDLE, HWND};
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, MOVE_FILE_FLAGS, MoveFileExW,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Ole::{CF_UNICODETEXT, OleInitialize};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::{HICON, SW_SHOWNORMAL};
-use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HRESULT, HSTRING, Interface, PCSTR, PCWSTR, PWSTR, Result, w};
+
+const COPYENGINE_E_USER_CANCELLED: HRESULT = HRESULT(0x8027_0000_u32 as i32);
+const CMIC_MASK_UNICODE: u32 = 0x4000;
 
 /// アイコンの種類。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -35,6 +44,12 @@ pub enum IconKey {
 pub fn initialize() {
     // SAFETY: 自分のスレッドの初期化だけを行い、ポインタを渡さない。
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+}
+
+/// 画面のスレッドで、クリップボードも含めてシェルの部品を使う準備。
+pub fn initialize_window_thread() {
+    // SAFETY: 自分のスレッドの初期化だけを行い、ポインタを渡さない。
+    let _ = unsafe { OleInitialize(None) };
 }
 
 /// スタートメニューのアプリの一覧。
@@ -210,11 +225,141 @@ pub fn launch_indexer(task: &str) -> io::Result<()> {
     }
 }
 
+/// 名前の変更。
+///
+/// 同じ名前のものが既にある場合は、上書きせずにエラーを返す。
+pub fn rename(from: &str, to: &str) -> Result<()> {
+    // SAFETY: 文字列は呼び出しの間有効である。
+    unsafe { MoveFileExW(&HSTRING::from(from), &HSTRING::from(to), MOVE_FILE_FLAGS(0)) }
+}
+
+/// ごみ箱への移動。
+///
+/// ごみ箱に入らないものは、完全に消してよいかを Windows が利用者に尋ねる。
+/// 利用者が取り消したときは `false` を返す。
+pub fn delete(owner: HWND, path: &str) -> Result<bool> {
+    // SAFETY: 受け取った COM オブジェクトを、このスレッドの中だけで使う。
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        let operation: IFileOperation =
+            CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
+        operation.SetOwnerWindow(owner)?;
+        operation.SetOperationFlags(FOF_ALLOWUNDO | FOF_WANTNUKEWARNING)?;
+        operation.DeleteItem(&item, None)?;
+        match operation.PerformOperations() {
+            Err(e) if e.code() == COPYENGINE_E_USER_CANCELLED => return Ok(false),
+            result => result?,
+        }
+        Ok(!operation.GetAnyOperationsAborted()?.as_bool())
+    }
+}
+
+/// 1 つの項目に対する、Windows 標準のメニュー。
+pub struct SystemMenu {
+    owner: HWND,
+    menu: HMENU,
+    target: String,
+    context: RefCell<Option<IContextMenu>>,
+}
+
+impl SystemMenu {
+    /// 空のメニューの作成。
+    ///
+    /// 中身は、利用者がメニューを開いたときに読み込む。
+    pub fn new(owner: HWND, found: &Found) -> Result<Self> {
+        Ok(SystemMenu {
+            owner,
+            // SAFETY: 作ったメニューは、組み込んだ先のメニューと一緒に破棄される。
+            menu: unsafe { CreatePopupMenu() }?,
+            target: match found {
+                Found::App(app) => format!(r"shell:AppsFolder\{}", app.id),
+                Found::File { path, .. } => path.clone(),
+            },
+            context: RefCell::default(),
+        })
+    }
+
+    /// 組み込むメニュー。
+    pub fn menu(&self) -> HMENU {
+        self.menu
+    }
+
+    /// メニューの表示中に届いたメッセージの処理。
+    ///
+    /// 標準のメニューに関わるメッセージなら、その結果を返す。
+    pub fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        if !matches!(
+            message,
+            WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR
+        ) {
+            return None;
+        }
+        if message == WM_INITMENUPOPUP
+            && wparam.0 == self.menu.0 as usize
+            && self.context.borrow().is_none()
+            && self.fill().is_err()
+        {
+            // SAFETY: 自分で作ったメニューと、定数の文字列だけを渡す。
+            let _ = unsafe { AppendMenuW(self.menu, MF_GRAYED, 0, w!("表示できません")) };
+        }
+        let context = self.context.borrow().clone()?;
+        let mut result = LRESULT(0);
+        // SAFETY: 届いた引数をそのまま渡し、受け取り先は呼び出しの間有効である。
+        unsafe {
+            if let Ok(context) = context.cast::<IContextMenu3>() {
+                context
+                    .HandleMenuMsg2(message, wparam, lparam, Some(&mut result))
+                    .ok()?;
+            } else {
+                let context = context.cast::<IContextMenu2>().ok()?;
+                context.HandleMenuMsg(message, wparam, lparam).ok()?;
+            }
+        }
+        Some(result)
+    }
+
+    /// 中身の読み込み。
+    fn fill(&self) -> io::Result<()> {
+        let id = ItemId::parse(&self.target)?;
+        // SAFETY: 識別子は呼び出しの間有効で、COM オブジェクトはこのスレッドの中だけで使う。
+        unsafe {
+            let mut child = std::ptr::null_mut();
+            let folder: IShellFolder = SHBindToParent(id.0, Some(&mut child))?;
+            let context: IContextMenu =
+                folder.GetUIObjectOf(self.owner, &[child.cast_const()], None)?;
+            context
+                .QueryContextMenu(self.menu, 0, FIRST_SYSTEM, 0x7FFF, CMF_NORMAL)
+                .ok()?;
+            self.context.replace(Some(context));
+        }
+        Ok(())
+    }
+
+    /// 選んだ項目の実行。`at` はメニューを開いた位置（画面の座標）とする。
+    pub fn invoke(&self, id: u32, at: POINT) -> Result<()> {
+        let Some(context) = self.context.borrow().clone() else {
+            return Ok(());
+        };
+        let verb = (id - FIRST_SYSTEM) as usize;
+        let info = CMINVOKECOMMANDINFOEX {
+            cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+            fMask: CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE,
+            hwnd: self.owner,
+            lpVerb: PCSTR(verb as _),
+            lpVerbW: PCWSTR(verb as _),
+            nShow: SW_SHOWNORMAL.0,
+            ptInvoke: at,
+            ..Default::default()
+        };
+        // SAFETY: 構造体は呼び出しの間有効で、大きさの項目が拡張した形であることを示す。
+        unsafe { context.InvokeCommand((&raw const info).cast()) }
+    }
+}
+
 /// フォルダーを選ぶダイアログ。
 ///
 /// 取り消したときは `None` を返す。
 pub fn pick_folder(owner: HWND) -> Option<String> {
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     // SAFETY: 受け取った COM オブジェクトと文字列を、このスレッドの中だけで使う。
     unsafe {
         let dialog: IFileOpenDialog =

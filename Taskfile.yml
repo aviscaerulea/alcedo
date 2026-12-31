@@ -30,7 +30,7 @@ tasks:
       - cargo test
 
   test-ui:
-    desc: リリースビルドの画面を、見えないデスクトップでテストする（約 15 秒）
+    desc: リリースビルドの画面とコマンドを、見えないデスクトップでテストする
     cmds:
       - task: release
       - uv run --no-project e2e/ui.py {{.CLI_ARGS}}

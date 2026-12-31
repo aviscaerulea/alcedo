@@ -7,7 +7,7 @@
 ## ビルド方法
 
 - `task build`：デバッグビルド
-- `task release`：リリースビルド（`target/release` に `rapiq.exe` と `rapiq-indexer.exe`）
+- `task release`：リリースビルド（`target/release` に `rapiq.exe`、`rapiq-indexer.exe`、`rapiq-cli.exe`）
 - `task install`：導入と更新
 - `task uninstall`：取り外し（設定、履歴、索引も消える）
 - `task install` と `task uninstall` は利用者の常用環境を変えるため、利用者の指示があるときだけ実行する
@@ -32,6 +32,9 @@
 - 更新スレッドは低優先度で動くため、`Engine` の状態を占有したまま時間のかかる処理をすると、検索を待たせる
 - Google ドライブの全体は約 290 万件あり、一覧の取得に 16 並列で約 3 分、GoogleDriveFS の CPU を約 174 秒使った
   - メモリと検索時間が基準を超えるため、初期値はマイドライブだけにしている
+- Google ドライブのフォルダーの更新日時は、中の変更に追従しないため、読み直しを省く判定に使えない
+  - この PC の変更は `ReadDirectoryChangesW` で届くが、他人の変更が届くかは未確認のため、定期的な全読み直し（IDX-9）を省かない
+- `SHChangeNotifyRegister` が知らせるのはシェルを通した操作だけで、見えないデスクトップには届かない
 - 専用のウィンドウステーションではショートカットキーを登録できず、`IsWindowVisible` も常に偽になる
   - 画面テストでは、クリップボードを使う場面だけをそこで動かす
 

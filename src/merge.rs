@@ -120,6 +120,87 @@ pub fn merge(index: &Index, scope: &Scope, drive: &str, changes: &Changes) -> Me
     Merged::Updated(Box::new(builder.finish()))
 }
 
+/// 利用者の操作による、パス 1 つの変更。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// 削除。
+    Removed(String),
+    /// 改名か移動。
+    Renamed {
+        /// 前のパス。
+        from: String,
+        /// 後のパス。
+        to: String,
+    },
+}
+
+impl Change {
+    /// 変更の前のパス。
+    pub fn from(&self) -> &str {
+        match self {
+            Change::Removed(from) | Change::Renamed { from, .. } => from,
+        }
+    }
+}
+
+/// パス 1 つの変更の、今の索引への取り込み。
+///
+/// 索引にないパスの変更では `None` を返す。
+pub fn edit(index: &Index, scope: &Scope, drive: &str, change: &Change) -> Option<Index> {
+    let target = match change {
+        Change::Removed(_) => None,
+        Change::Renamed { to, .. } => to.rsplit_once('\\'),
+    };
+    let paths: Vec<&str> = [change.from()]
+        .into_iter()
+        .chain(target.map(|(parent, _)| parent))
+        .collect();
+    let found = index.locate(&paths);
+    let find = |path: &str| found.iter().find(|(p, _)| *p == path).map(|&(_, id)| id);
+    let id = find(change.from()).filter(|&id| id != 0)?;
+    let record = index.records[id as usize];
+    let mut changes = Changes {
+        changed: HashSet::from([record]),
+        files: other_names(index, id),
+        ..Changes::default()
+    };
+    if let Some((parent, name)) = target
+        && let Some(parent) = find(parent)
+    {
+        let node = Node {
+            record,
+            parent: index.records[parent as usize],
+            modified: index.modified(id),
+            name: name.to_owned(),
+        };
+        if index.is_folder(id) {
+            changes.folders.push((node, true));
+        } else {
+            changes.files.push(node);
+        }
+    }
+    match merge(index, scope, drive, &changes) {
+        Merged::Updated(index) => Some(*index),
+        Merged::Same | Merged::NeedsFull => None,
+    }
+}
+
+/// 同じファイルを指す、ほかの名前（ハードリンク）。
+fn other_names(index: &Index, id: u32) -> Vec<Node> {
+    (index.folder_count..index.len() as u32)
+        .filter(|&other| other != id && index.records[other as usize] == index.records[id as usize])
+        .map(|other| {
+            let item = index.item(other);
+            Node {
+                record: item.record,
+                parent: item.parent,
+                modified: item.modified,
+                name: item.name.to_owned(),
+            }
+        })
+        .collect()
+}
+
 /// 指定を変えたときの、今の索引からの作り直し。
 ///
 /// 今の索引にないものは増えないため、対象を減らす変更にだけ使える。
@@ -344,6 +425,46 @@ mod tests {
             ..Changes::default()
         };
         assert_eq!(merge(&full(&scope), &scope, "C:", &changes), Merged::Same);
+    }
+
+    #[test]
+    fn idx_11_applies_one_rename_or_removal() {
+        let scope = scope(&["out"]);
+        let index = full(&scope);
+        let edited = |change| edit(&index, &scope, "C:", &change).map(|index| paths(&index));
+        let renamed = |from: &str, to: &str| Change::Renamed {
+            from: from.into(),
+            to: to.into(),
+        };
+        let link = Change::Removed("C:\\Parent\\link.txt".into());
+        let single = edit(&index, &scope, "C:", &link).unwrap();
+        assert_eq!(
+            paths(&single),
+            ["C:\\Parent", "C:\\Parent\\子", "C:\\Parent\\子\\a.txt"]
+        );
+        let file = Change::Removed("c:\\parent\\子\\A.txt".into());
+        assert_eq!(
+            paths(&edit(&single, &scope, "C:", &file).unwrap()),
+            ["C:\\Parent", "C:\\Parent\\子"]
+        );
+        assert_eq!(
+            edited(Change::Removed("C:\\Parent\\子".into())).unwrap(),
+            ["C:\\Parent", "C:\\Parent\\link.txt"]
+        );
+        assert_eq!(
+            edited(renamed("C:\\Parent", "C:\\New")).unwrap(),
+            [
+                "C:\\New",
+                "C:\\New\\link.txt",
+                "C:\\New\\子",
+                "C:\\New\\子\\a.txt"
+            ]
+        );
+        assert_eq!(
+            edited(renamed("C:\\Parent\\link.txt", "D:\\link.txt")).unwrap(),
+            ["C:\\Parent", "C:\\Parent\\子", "C:\\Parent\\子\\a.txt"]
+        );
+        assert_eq!(edited(Change::Removed("C:\\none.txt".into())), None);
     }
 
     #[test]

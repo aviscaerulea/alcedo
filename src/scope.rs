@@ -104,6 +104,15 @@ impl Scope {
         }
     }
 
+    /// フォルダーのパスの扱い。
+    ///
+    /// `path` は `G:\共有ドライブ` のように、ドライブ名から書く。
+    pub fn place(&self, path: &str) -> Folder {
+        let mut parts = path.split('\\').filter(|part| !part.is_empty());
+        let drive = self.drive(parts.next().unwrap_or_default());
+        parts.fold(drive, |at, part| self.folder(at, &normalize(part)))
+    }
+
     /// 木の節と名前からの、フォルダーの扱いの決定。
     fn enter(&self, node: Option<u32>, inside: bool, name: &str) -> Folder {
         let next = node.and_then(|n| self.nodes[n as usize].children.get(name).copied());
@@ -172,6 +181,25 @@ mod tests {
         assert!(!scope.keeps_file(folder, "a.obj"));
         assert!(scope.keeps_file(folder, "obj"));
         assert!(scope.keeps_file(folder, ".tmp"));
+    }
+
+    #[test]
+    fn exc_7_a_shared_drive_can_be_dropped_from_the_whole() {
+        let scope = Scope::new(&Rules {
+            roots: list(&["G:\\マイドライブ", "G:\\共有ドライブ"]),
+            folder_paths: list(&["G:\\共有ドライブ\\要らない"]),
+            ..Rules::default()
+        });
+        assert!(matches!(
+            scope.place("G:\\共有ドライブ\\誰かが足した\\資料"),
+            Folder::Inside(_)
+        ));
+        assert_eq!(
+            scope.place("g:\\共有ドライブ\\要らない\\資料\\"),
+            Folder::Dropped
+        );
+        assert_eq!(scope.place("G:\\$RECYCLE.BIN"), Folder::Dropped);
+        assert!(matches!(scope.place("G:"), Folder::Passage(_)));
     }
 
     #[test]

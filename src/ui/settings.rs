@@ -1,12 +1,19 @@
 //! 設定画面。
 
 use crate::ui::bar::Bar;
+use crate::ui::dress::Dress;
 use crate::ui::shell::pick_folder;
-use crate::ui::theme::font;
-use crate::ui::{startup, wide};
+use crate::ui::theme::{Theme, font};
+use crate::ui::{google as google_form, startup, wide};
 use rapiq::engine::{Exclusion, Status};
-use rapiq::settings::{Hotkey, LONGEST_INTERVAL, SHORTEST_INTERVAL, Settings};
+use rapiq::google::{self, Choice};
+use rapiq::scope::Rules;
+use rapiq::settings::{
+    CloseAfter, Color, FEWEST_ROWS, Hotkey, LONGEST_INTERVAL, MOST_ROWS, SHORTEST_INTERVAL,
+    Settings, WIDEST_GAP,
+};
 use std::cell::{Cell, RefCell};
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -20,8 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
 const CLASS: PCWSTR = w!("rapiq-settings");
-const WIDTH: i32 = 640;
-const HEIGHT: i32 = 624;
+const WIDTH: i32 = 940;
+const HEIGHT: i32 = 512;
 const COUNT_TIMER: usize = 1;
 const COUNT_DELAY: u32 = 200;
 
@@ -30,6 +37,8 @@ const ROOT_ADD: i32 = 11;
 const ROOT_REMOVE: i32 = 12;
 const STATUS: i32 = 13;
 const UPDATE: i32 = 14;
+const UPDATE_PLACE: i32 = 15;
+const GOOGLE: i32 = 16;
 const EXCLUSIONS: i32 = 20;
 const EXCLUSION_REMOVE: i32 = 21;
 const KIND: i32 = 22;
@@ -42,10 +51,26 @@ const OTHER_INTERVAL: i32 = 31;
 const HOTKEY: i32 = 32;
 const STARTUP: i32 = 33;
 const MESSAGE: i32 = 34;
+const VISIBLE_ROWS: i32 = 35;
+const ROW_GAP: i32 = 36;
+const COLOR: i32 = 37;
+const CLOSE_AFTER: i32 = 38;
+const CLOSE_ON_BLUR: i32 = 39;
 const LABEL: i32 = -1;
 
 const KIND_NAME: usize = 0;
 const KIND_PATH: usize = 1;
+
+const COLORS: [(Color, &str); 3] = [
+    (Color::System, "Windows に合わせる"),
+    (Color::Light, "ライト"),
+    (Color::Dark, "ダーク"),
+];
+const CLOSES: [(CloseAfter, &str); 3] = [
+    (CloseAfter::Any, "閉じる"),
+    (CloseAfter::Open, "開いたときだけ閉じる"),
+    (CloseAfter::Never, "閉じずに残す"),
+];
 
 thread_local! {
     static OPEN: RefCell<Option<Rc<Form>>> = const { RefCell::new(None) };
@@ -57,6 +82,8 @@ struct Form {
     bar: &'static Bar,
     controls: Vec<(HWND, RECT)>,
     font: Cell<HFONT>,
+    dress: RefCell<Dress>,
+    google: Option<String>,
     roots: RefCell<Vec<String>>,
     exclusions: RefCell<Vec<Exclusion>>,
     hotkey: Cell<Hotkey>,
@@ -110,7 +137,8 @@ pub fn exclusion_removed(exclusion: &Exclusion) {
 /// 設定画面でのキー操作（Tab での移動など）の処理。処理したとき `true` を返す。
 pub fn handles(message: &MSG) -> bool {
     // SAFETY: 自分のウィンドウと、呼び出しの間有効なメッセージを渡す。
-    current().is_some_and(|form| unsafe { IsDialogMessageW(form.window, message) }.as_bool())
+    google_form::handles(message)
+        || current().is_some_and(|form| unsafe { IsDialogMessageW(form.window, message) }.as_bool())
 }
 
 /// ショートカットキーの表示用の文字列。
@@ -166,7 +194,6 @@ impl Form {
                 hInstance: instance.into(),
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
                 hIcon: LoadIconW(Some(instance.into()), PCWSTR(1 as _)).unwrap_or_default(),
-                hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as _),
                 lpszClassName: CLASS,
                 ..Default::default()
             };
@@ -190,10 +217,12 @@ impl Form {
             let form = Rc::new(Form {
                 window,
                 bar,
-                controls: create_controls(window)?,
+                controls: create_controls(window, &parts())?,
                 font: Cell::new(HFONT::default()),
+                dress: RefCell::new(Dress::new(window, Theme::of(settings.color))),
+                google: google::find(),
                 roots: RefCell::new(settings.rules.roots.clone()),
-                exclusions: RefCell::new(exclusions(&settings)),
+                exclusions: RefCell::new(exclusions(&settings.rules)),
                 hotkey: Cell::new(settings.hotkey),
             });
             OPEN.set(Some(form.clone()));
@@ -203,7 +232,18 @@ impl Form {
             form.send(KIND, CB_SETCURSEL, KIND_NAME, 0);
             form.set_text(LOCAL_INTERVAL, &settings.local_interval.to_string());
             form.set_text(OTHER_INTERVAL, &settings.other_interval.to_string());
+            form.set_text(VISIBLE_ROWS, &settings.visible_rows.to_string());
+            form.set_text(ROW_GAP, &settings.row_gap.to_string());
             form.set_text(HOTKEY, &hotkey_text(settings.hotkey));
+            form.offer(COLOR, &COLORS, settings.color);
+            form.offer(CLOSE_AFTER, &CLOSES, settings.close_after);
+            form.send(
+                CLOSE_ON_BLUR,
+                BM_SETCHECK,
+                settings.close_on_blur as usize,
+                0,
+            );
+            let _ = EnableWindow(form.control(GOOGLE), form.google.is_some());
             form.send(
                 STARTUP,
                 BM_SETCHECK,
@@ -268,23 +308,7 @@ impl Form {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
             let old = self.font.replace(font("Yu Gothic UI", scale(15)));
-            for (control, area) in &self.controls {
-                SendMessageW(
-                    *control,
-                    WM_SETFONT,
-                    Some(WPARAM(self.font.get().0 as usize)),
-                    None,
-                );
-                let (width, height) = (scale(area.right), scale(area.bottom));
-                let _ = MoveWindow(
-                    *control,
-                    scale(area.left),
-                    scale(area.top),
-                    width,
-                    height,
-                    true,
-                );
-            }
+            move_controls(&self.controls, self.font.get(), dpi);
             let _ = DeleteObject(old.into());
         }
     }
@@ -329,6 +353,30 @@ impl Form {
         self.send(id, LB_RESETCONTENT, 0, 0);
         for line in lines {
             self.send(id, LB_ADDSTRING, 0, wide(&line).as_ptr() as isize);
+        }
+    }
+
+    /// 選択肢の表示。
+    fn offer<T: PartialEq>(&self, id: i32, choices: &[(T, &str)], now: T) {
+        for (at, (choice, name)) in choices.iter().enumerate() {
+            self.send(id, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
+            if *choice == now {
+                self.send(id, CB_SETCURSEL, at, 0);
+            }
+        }
+    }
+
+    /// 選んだもの。
+    fn chosen<T: Copy>(&self, id: i32, choices: &[(T, &str)]) -> T {
+        choices[self.send(id, CB_GETCURSEL, 0, 0).max(0) as usize].0
+    }
+
+    /// 今の配色への切り替え。
+    fn refresh_theme(&self) {
+        let theme = Theme::of(self.bar.engine().settings().color);
+        if theme != self.dress.borrow().theme() {
+            let dress = Dress::new(self.window, theme);
+            self.dress.replace(dress);
         }
     }
 
@@ -441,42 +489,118 @@ impl Form {
         self.set_text(MESSAGE, "「保存」を押すと反映します。");
     }
 
-    /// 更新の間隔の読み取り。
-    fn interval(&self, id: i32) -> Option<u32> {
-        self.text(id)
-            .parse()
-            .ok()
-            .filter(|minutes| (SHORTEST_INTERVAL..=LONGEST_INTERVAL).contains(minutes))
+    /// 範囲の決まった数の読み取り。範囲外なら、`what` を添えて画面に示す。
+    fn number(&self, id: i32, what: &str, range: RangeInclusive<u32>) -> Option<u32> {
+        let number = self.text(id).parse().ok().filter(|n| range.contains(n));
+        if number.is_none() {
+            let (least, most) = (range.start(), range.end());
+            self.set_text(
+                MESSAGE,
+                &format!("{what}は {least}〜{most} の数字にしてください。"),
+            );
+        }
+        number
+    }
+
+    /// 選択中の場所だけの更新。
+    fn update_place(&self) {
+        let selected = usize::try_from(self.send(ROOTS, LB_GETCURSEL, 0, 0)).ok();
+        let place = selected.and_then(|at| self.roots.borrow().get(at).cloned());
+        let text = match place {
+            None => "更新する場所を、一覧から選んでください。".to_owned(),
+            Some(place) if !self.bar.engine().settings().rules.roots.contains(&place) => {
+                "まだ保存していない場所です。先に「保存」を押してください。".to_owned()
+            }
+            Some(place) => {
+                self.bar.engine().update_place(&place);
+                format!("「{place}」の更新を始めました。")
+            }
+        };
+        self.set_text(MESSAGE, &text);
+    }
+
+    /// Google ドライブのうち検索するものを選ぶ画面の表示。
+    fn choose_google(&self) {
+        let Some(drive) = self.google.clone() else {
+            return;
+        };
+        let names = match google::shared_drives(&drive) {
+            Ok(names) => names,
+            Err(e) => {
+                self.set_text(MESSAGE, &format!("共有ドライブの一覧を取れません：{e}"));
+                return;
+            }
+        };
+        let mut rules = self.bar.engine().settings().rules;
+        self.write_rules(&mut rules);
+        let before = Choice::read(&rules, &drive, names);
+        let theme = self.dress.borrow().theme();
+        let opened = google_form::open(
+            self.window,
+            theme,
+            before.clone(),
+            Box::new(move |choice| {
+                let Some(form) = current().filter(|_| choice != before) else {
+                    return;
+                };
+                choice.write(&mut rules, &drive);
+                form.roots.replace(rules.roots.clone());
+                form.exclusions.replace(exclusions(&rules));
+                form.show_roots();
+                form.show_exclusions();
+                form.set_text(MESSAGE, "「保存」を押すと反映します。");
+            }),
+        );
+        if let Err(e) = opened {
+            self.set_text(MESSAGE, &format!("画面を開けません：{e}"));
+        }
+    }
+
+    /// 画面の一覧の、指定への書き込み。
+    fn write_rules(&self, rules: &mut Rules) {
+        rules.roots = self.roots.borrow().clone();
+        rules.folder_names.clear();
+        rules.folder_paths.clear();
+        rules.extensions.clear();
+        for exclusion in &*self.exclusions.borrow() {
+            match exclusion.clone() {
+                Exclusion::Name(name) => rules.folder_names.push(name),
+                Exclusion::Path(path) => rules.folder_paths.push(path),
+                Exclusion::Extension(extension) => rules.extensions.push(extension),
+            }
+        }
     }
 
     /// 設定の保存と反映。
     fn save(&self) {
-        let (Some(local_interval), Some(other_interval)) =
-            (self.interval(LOCAL_INTERVAL), self.interval(OTHER_INTERVAL))
+        let minutes = SHORTEST_INTERVAL..=LONGEST_INTERVAL;
+        let Some(local_interval) = self.number(LOCAL_INTERVAL, "更新の間隔", minutes.clone())
         else {
-            let text = format!(
-                "更新の間隔は {SHORTEST_INTERVAL}〜{LONGEST_INTERVAL} の数字にしてください。"
-            );
-            self.set_text(MESSAGE, &text);
+            return;
+        };
+        let Some(other_interval) = self.number(OTHER_INTERVAL, "更新の間隔", minutes) else {
+            return;
+        };
+        let rows = FEWEST_ROWS..=MOST_ROWS;
+        let Some(visible_rows) = self.number(VISIBLE_ROWS, "見せる結果の件数", rows) else {
+            return;
+        };
+        let Some(row_gap) = self.number(ROW_GAP, "結果どうしの隙間の広さ", 0..=WIDEST_GAP)
+        else {
             return;
         };
         let mut settings = Settings {
             local_interval,
             other_interval,
+            visible_rows,
+            row_gap,
+            color: self.chosen(COLOR, &COLORS),
+            close_after: self.chosen(CLOSE_AFTER, &CLOSES),
+            close_on_blur: self.send(CLOSE_ON_BLUR, BM_GETCHECK, 0, 0) == 1,
             hotkey: self.hotkey.get(),
             ..self.bar.engine().settings()
         };
-        settings.rules.roots = self.roots.borrow().clone();
-        settings.rules.folder_names.clear();
-        settings.rules.folder_paths.clear();
-        settings.rules.extensions.clear();
-        for exclusion in &*self.exclusions.borrow() {
-            match exclusion.clone() {
-                Exclusion::Name(name) => settings.rules.folder_names.push(name),
-                Exclusion::Path(path) => settings.rules.folder_paths.push(path),
-                Exclusion::Extension(extension) => settings.rules.extensions.push(extension),
-            }
-        }
+        self.write_rules(&mut settings.rules);
         let start = self.send(STARTUP, BM_GETCHECK, 0, 0) == 1;
         let saved = self.bar.engine().apply(settings);
         let saved = saved.and_then(|()| {
@@ -491,6 +615,8 @@ impl Form {
             Err(e) => self.set_text(MESSAGE, &format!("保存できません：{e}")),
         }
         self.bar.use_hotkey(self.hotkey.get());
+        self.bar.settings_changed();
+        self.refresh_theme();
         self.show_status();
     }
 
@@ -504,8 +630,10 @@ impl Form {
             }
             (UPDATE, BN_CLICKED) => {
                 self.bar.engine().update_now();
-                self.set_text(MESSAGE, "更新を始めました。");
+                self.set_text(MESSAGE, "すべての場所の更新を始めました。");
             }
+            (UPDATE_PLACE, BN_CLICKED) => self.update_place(),
+            (GOOGLE, BN_CLICKED) => self.choose_google(),
             (EXCLUSION_REMOVE, BN_CLICKED) => {
                 self.remove(EXCLUSIONS, &self.exclusions);
                 self.show_exclusions();
@@ -539,123 +667,174 @@ impl Form {
 const OK: i32 = IDOK.0;
 const CANCEL: i32 = IDCANCEL.0;
 
-/// 部品の作成。
-///
-/// 返す位置は、拡大率 100% での左、上、幅、高さとする。
-fn create_controls(window: HWND) -> Result<Vec<(HWND, RECT)>> {
+/// 部品の種類、文字列、番号、形式と、拡大率 100% での左、上、幅、高さ。
+pub type Part = (PCWSTR, &'static str, i32, i32, i32, i32, i32, i32);
+
+/// 設定画面の部品。
+fn parts() -> Vec<Part> {
     const LIST: i32 = LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL.0 as i32 | WS_BORDER.0 as i32;
     const FIELD: i32 = ES_AUTOHSCROLL | WS_BORDER.0 as i32;
-    const NUMBER: i32 = FIELD | ES_NUMBER;
+    const NUMBER: i32 = FIELD | ES_NUMBER | TAB;
+    const KEY: i32 = FIELD | ES_READONLY | TAB;
     const LINES: i32 = ES_MULTILINE | ES_READONLY | WS_VSCROLL.0 as i32;
     const NO_PREFIX: i32 = SS_NOPREFIX.0 as i32;
+    const CHOICE: i32 = CBS_DROPDOWNLIST | TAB;
+    const CHECK: i32 = BS_AUTOCHECKBOX | TAB;
     const TAB: i32 = WS_TABSTOP.0 as i32;
     let edit = w!("EDIT");
     let button = w!("BUTTON");
     let label = w!("STATIC");
     let list = w!("LISTBOX");
-    let parts = [
-        (label, "検索する場所", LABEL, 0, 20, 14, 480, 22),
-        (list, "", ROOTS, LIST | TAB, 20, 38, 480, 78),
-        (button, "追加(&A)...", ROOT_ADD, TAB, 512, 38, 108, 30),
-        (button, "外す(&R)", ROOT_REMOVE, TAB, 512, 74, 108, 30),
-        (edit, "", STATUS, LINES, 20, 124, 480, 62),
-        (button, "今すぐ更新(&U)", UPDATE, TAB, 512, 124, 108, 30),
+    let combo = w!("COMBOBOX");
+    vec![
+        (label, "検索する場所", LABEL, 0, 20, 14, 330, 22),
+        (list, "", ROOTS, LIST | TAB, 20, 38, 330, 102),
+        (button, "追加(&A)...", ROOT_ADD, TAB, 362, 38, 158, 30),
+        (button, "外す(&R)", ROOT_REMOVE, TAB, 362, 74, 158, 30),
+        (
+            button,
+            "Google ドライブ(&G)...",
+            GOOGLE,
+            TAB,
+            362,
+            110,
+            158,
+            30,
+        ),
+        (edit, "", STATUS, LINES, 20, 152, 330, 66),
+        (
+            button,
+            "選んだ場所を更新(&P)",
+            UPDATE_PLACE,
+            TAB,
+            362,
+            152,
+            158,
+            30,
+        ),
+        (button, "すべて更新(&U)", UPDATE, TAB, 362, 188, 158, 30),
         (
             label,
-            "除外するもの（スタートメニューのアプリは除外しません）",
+            "除外するもの（アプリは除外しません）",
             LABEL,
             0,
             20,
-            198,
-            600,
+            234,
+            500,
             22,
         ),
-        (list, "", EXCLUSIONS, LIST | TAB, 20, 222, 480, 116),
-        (button, "外す(&D)", EXCLUSION_REMOVE, TAB, 512, 222, 108, 30),
-        (
-            w!("COMBOBOX"),
-            "",
-            KIND,
-            CBS_DROPDOWNLIST | TAB,
-            20,
-            348,
-            150,
-            160,
-        ),
-        (edit, "", TEXT, FIELD | TAB, 178, 348, 322, 27),
-        (button, "追加(&E)", EXCLUSION_ADD, TAB, 512, 346, 108, 30),
-        (button, "参照(&B)...", BROWSE, TAB, 512, 382, 108, 30),
-        (label, "", COUNT, NO_PREFIX, 20, 384, 480, 22),
+        (list, "", EXCLUSIONS, LIST | TAB, 20, 258, 330, 116),
+        (button, "外す(&D)", EXCLUSION_REMOVE, TAB, 362, 258, 158, 30),
+        (combo, "", KIND, CHOICE, 20, 386, 130, 160),
+        (edit, "", TEXT, FIELD | TAB, 158, 386, 192, 27),
+        (button, "追加(&E)", EXCLUSION_ADD, TAB, 362, 384, 158, 30),
+        (button, "参照(&B)...", BROWSE, TAB, 362, 420, 158, 30),
+        (label, "", COUNT, NO_PREFIX, 20, 422, 330, 22),
         (
             label,
             "固定ドライブ（C: など）の更新の間隔",
             LABEL,
             0,
-            20,
-            426,
-            290,
+            556,
+            18,
+            270,
             22,
         ),
-        (edit, "", LOCAL_INTERVAL, NUMBER | TAB, 320, 422, 70, 27),
-        (label, "分", LABEL, 0, 398, 426, 40, 22),
+        (edit, "", LOCAL_INTERVAL, NUMBER, 830, 14, 60, 27),
+        (label, "分", LABEL, 0, 896, 18, 30, 22),
         (
             label,
             "ほかのドライブ（G: など）の更新の間隔",
             LABEL,
             0,
-            20,
-            460,
-            290,
+            556,
+            54,
+            270,
             22,
         ),
-        (edit, "", OTHER_INTERVAL, NUMBER | TAB, 320, 456, 70, 27),
-        (label, "分", LABEL, 0, 398, 460, 40, 22),
+        (edit, "", OTHER_INTERVAL, NUMBER, 830, 50, 60, 27),
+        (label, "分", LABEL, 0, 896, 54, 30, 22),
         (
             label,
-            "検索バーを開くキー（欄を選んでキーを押す）",
+            "スクロールせずに見せる結果の件数",
             LABEL,
             0,
-            20,
-            494,
-            290,
+            556,
+            90,
+            270,
             22,
         ),
+        (edit, "", VISIBLE_ROWS, NUMBER, 830, 86, 60, 27),
+        (label, "件", LABEL, 0, 896, 90, 30, 22),
+        (label, "結果どうしの隙間の広さ", LABEL, 0, 556, 126, 270, 22),
+        (edit, "", ROW_GAP, NUMBER, 830, 122, 60, 27),
+        (label, "px", LABEL, 0, 896, 126, 30, 22),
         (
-            edit,
-            "",
-            HOTKEY,
-            FIELD | ES_READONLY | TAB,
-            320,
-            490,
-            180,
-            27,
+            label,
+            "開くキー（欄を選んで押す）",
+            LABEL,
+            0,
+            556,
+            170,
+            190,
+            22,
+        ),
+        (edit, "", HOTKEY, KEY, 750, 166, 170, 27),
+        (label, "画面の色", LABEL, 0, 556, 206, 190, 22),
+        (combo, "", COLOR, CHOICE, 750, 202, 170, 160),
+        (
+            label,
+            "結果を操作した後の検索バー",
+            LABEL,
+            0,
+            556,
+            242,
+            190,
+            22,
+        ),
+        (combo, "", CLOSE_AFTER, CHOICE, 750, 238, 170, 160),
+        (
+            button,
+            "ほかの窓に移ったら検索バーを閉じる(&F)",
+            CLOSE_ON_BLUR,
+            CHECK,
+            556,
+            280,
+            364,
+            26,
         ),
         (
             button,
             "Windows の起動時に開始する(&W)",
             STARTUP,
-            BS_AUTOCHECKBOX | TAB,
-            20,
-            528,
-            400,
+            CHECK,
+            556,
+            312,
+            364,
             26,
         ),
-        (label, "", MESSAGE, NO_PREFIX, 20, 578, 360, 40),
+        (label, "", MESSAGE, NO_PREFIX, 20, 466, 640, 40),
         (
             button,
             "保存(&S)",
             OK,
             BS_DEFPUSHBUTTON | TAB,
-            392,
-            574,
+            692,
+            464,
             108,
             32,
         ),
-        (button, "閉じる", CANCEL, TAB, 512, 574, 108, 32),
-    ];
+        (button, "閉じる", CANCEL, TAB, 812, 464, 108, 32),
+    ]
+}
+
+/// 部品の作成。
+///
+/// 返す位置は、拡大率 100% での左、上、幅、高さとする。
+pub fn create_controls(window: HWND, parts: &[Part]) -> Result<Vec<(HWND, RECT)>> {
     parts
-        .into_iter()
-        .map(|(class, text, id, style, left, top, width, height)| {
+        .iter()
+        .map(|&(class, text, id, style, left, top, width, height)| {
             // SAFETY: 渡した文字列は呼び出しの間有効である。
             let control = unsafe {
                 CreateWindowExW(
@@ -686,9 +865,27 @@ fn create_controls(window: HWND) -> Result<Vec<(HWND, RECT)>> {
         .collect()
 }
 
+/// 拡大率に合わせた、部品の文字と位置の変更。
+pub fn move_controls(controls: &[(HWND, RECT)], font: HFONT, dpi: u32) {
+    let scale = |length: i32| length * dpi as i32 / 96;
+    for (control, area) in controls {
+        // SAFETY: 自分の部品と、呼び出し元が持つフォントだけを渡す。
+        unsafe {
+            SendMessageW(*control, WM_SETFONT, Some(WPARAM(font.0 as usize)), None);
+            let _ = MoveWindow(
+                *control,
+                scale(area.left),
+                scale(area.top),
+                scale(area.right),
+                scale(area.bottom),
+                true,
+            );
+        }
+    }
+}
+
 /// 設定にある除外の一覧。
-fn exclusions(settings: &Settings) -> Vec<Exclusion> {
-    let rules = &settings.rules;
+fn exclusions(rules: &Rules) -> Vec<Exclusion> {
     let names = rules.folder_names.iter().cloned().map(Exclusion::Name);
     let paths = rules.folder_paths.iter().cloned().map(Exclusion::Path);
     names
@@ -761,7 +958,12 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if let Some(form) = current().filter(|form| form.window == window) {
+        let colored = form.dress.borrow().handle(window, message, wparam, lparam);
+        if let Some(result) = colored {
+            return result;
+        }
         match message {
+            WM_SETTINGCHANGE => form.refresh_theme(),
             WM_COMMAND => {
                 form.command(wparam.0 as i16 as i32, wparam.0 as u32 >> 16);
                 return LRESULT(0);

@@ -1,5 +1,6 @@
 //! 利用者が設定画面で変える項目。
 
+use crate::google::MY_DRIVE;
 use crate::scope::Rules;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -12,6 +13,52 @@ pub const SHORTEST_INTERVAL: u32 = 1;
 /// 更新の間隔に選べる最長の分数（1 日）。
 pub const LONGEST_INTERVAL: u32 = 1440;
 
+/// 一度に見せる結果に選べる最小の件数。
+pub const FEWEST_ROWS: u32 = 3;
+
+/// 一度に見せる結果に選べる最大の件数。
+pub const MOST_ROWS: u32 = 30;
+
+/// 結果の隙間に選べる最大の幅（拡大率 100% での画素数）。
+pub const WIDEST_GAP: u32 = 40;
+
+/// 検索バーを閉じる操作。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseAfter {
+    /// 結果へのすべての操作。
+    #[default]
+    Any,
+    /// 開く操作だけ。
+    Open,
+    /// なし。
+    Never,
+}
+
+impl CloseAfter {
+    /// 操作の後に閉じるかの判定。`opens` は開く操作かどうかとする。
+    pub fn closes(self, opens: bool) -> bool {
+        match self {
+            CloseAfter::Any => true,
+            CloseAfter::Open => opens,
+            CloseAfter::Never => false,
+        }
+    }
+}
+
+/// 画面の配色。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Color {
+    /// Windows の設定に合わせる。
+    #[default]
+    System,
+    /// ライトモード。
+    Light,
+    /// ダークモード。
+    Dark,
+}
+
 /// 設定のすべての項目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -22,6 +69,16 @@ pub struct Settings {
     pub local_interval: u32,
     /// Google ドライブなど、ほかのドライブの索引を更新する間隔（分）。
     pub other_interval: u32,
+    /// 検索バーを閉じる操作。
+    pub close_after: CloseAfter,
+    /// ほかの窓へ移ったときに検索バーを閉じるかどうか。
+    pub close_on_blur: bool,
+    /// スクロールせずに見せる結果の件数。
+    pub visible_rows: u32,
+    /// 結果の隙間（拡大率 100% での画素数）。
+    pub row_gap: u32,
+    /// 画面の配色。
+    pub color: Color,
     /// 検索バーを開くキー。
     pub hotkey: Hotkey,
 }
@@ -60,6 +117,11 @@ impl Default for Settings {
             },
             local_interval: 20,
             other_interval: 60,
+            close_after: CloseAfter::default(),
+            close_on_blur: true,
+            visible_rows: 10,
+            row_gap: 10,
+            color: Color::default(),
             hotkey: Hotkey {
                 modifiers: 1,
                 key: 0x20,
@@ -69,6 +131,18 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 初めて起動したときの設定。
+    ///
+    /// `google` は見つけた Google ドライブのドライブ名（例：`G:`）とする。
+    pub fn initial(google: Option<&str>) -> Self {
+        let mut settings = Settings::default();
+        if let Some(drive) = google {
+            settings.rules.roots.pop();
+            settings.rules.roots.push(format!("{drive}\\{MY_DRIVE}"));
+        }
+        settings
+    }
+
     /// 設定の読み込み。
     ///
     /// ファイルがなければ初期値を返し、読めない場合はエラーを返す。
@@ -81,6 +155,8 @@ impl Settings {
         for interval in [&mut settings.local_interval, &mut settings.other_interval] {
             *interval = (*interval).clamp(SHORTEST_INTERVAL, LONGEST_INTERVAL);
         }
+        settings.visible_rows = settings.visible_rows.clamp(FEWEST_ROWS, MOST_ROWS);
+        settings.row_gap = settings.row_gap.min(WIDEST_GAP);
         Ok(settings)
     }
 
@@ -95,6 +171,46 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ggl_5_starts_with_the_mounted_google_drive() {
+        let roots = |google| Settings::initial(google).rules.roots;
+        assert_eq!(roots(Some("H:")), ["C:\\", "D:\\", "H:\\マイドライブ"]);
+        assert_eq!(roots(None), ["C:\\", "D:\\", "G:\\マイドライブ"]);
+    }
+
+    #[test]
+    fn cls_1_closes_after_the_chosen_operations() {
+        let closes = |after: CloseAfter| [after.closes(true), after.closes(false)];
+        assert_eq!(closes(CloseAfter::Any), [true, true]);
+        assert_eq!(closes(CloseAfter::Open), [true, false]);
+        assert_eq!(closes(CloseAfter::Never), [false, false]);
+    }
+
+    #[test]
+    fn set_2_older_settings_keep_the_behavior() {
+        let path = std::env::temp_dir().join(format!("rapiq-older-{}.toml", std::process::id()));
+        fs::write(&path, "visible_rows = 99\nrow_gap = 99\nlocal_interval = 5").unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        fs::write(
+            &path,
+            "color = \"dark\"\nclose_after = \"open\"\nvisible_rows = 0",
+        )
+        .unwrap();
+        let chosen = Settings::load(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!((loaded.visible_rows, loaded.row_gap), (30, 40));
+        assert_eq!(
+            (loaded.close_after, loaded.close_on_blur),
+            (CloseAfter::Any, true)
+        );
+        assert_eq!(loaded.color, Color::System);
+        assert_eq!(
+            (chosen.close_after, chosen.color),
+            (CloseAfter::Open, Color::Dark)
+        );
+        assert_eq!((chosen.visible_rows, chosen.row_gap), (3, 10));
+    }
 
     #[test]
     fn set_2_saved_settings_come_back() {

@@ -1,7 +1,10 @@
 //! 画面。
 
 pub mod bar;
+pub mod dress;
+pub mod google;
 pub mod icons;
+pub mod menu;
 pub mod settings;
 pub mod shell;
 pub mod startup;
@@ -19,6 +22,11 @@ impl Target {
     /// 送り先の作成。
     pub fn new(window: HWND) -> Self {
         Target(window.0 as isize)
+    }
+
+    /// 送り先のウィンドウ。
+    pub fn window(self) -> HWND {
+        HWND(self.0 as _)
     }
 
     /// メッセージの送信。

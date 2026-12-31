@@ -1,18 +1,23 @@
 //! rapiq の索引と検索。
 
 pub mod engine;
+pub mod google;
 pub mod history;
 pub mod index;
 pub mod merge;
 pub mod mft;
 pub mod normalize;
+pub mod notices;
 pub mod pipe;
 pub mod priority;
 pub mod protocol;
+pub mod remote;
 pub mod scope;
 pub mod search;
 pub mod settings;
+pub mod skill;
 pub mod store;
 pub mod updater;
 pub mod volume;
 pub mod walk;
+pub mod watch;
