@@ -29,7 +29,7 @@ Windows に常駐し、ショートカットキー 1 つで開く検索バーか
 
 - Windows 11（x64）
 - 管理者権限を持つアカウント（導入、更新、取り外しのときに UAC の承認が 1 回必要）
-- [uv](https://docs.astral.sh/uv/)（Scoop で導入する場合は自動で入る）
+- [uv](https://docs.astral.sh/uv/)（Scoop で導入する場合も、先に入れておく）
 - Google ドライブを検索する場合は、パソコン版 Google ドライブ
 
 ### 手順

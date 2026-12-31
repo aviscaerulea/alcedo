@@ -29,7 +29,7 @@ Even with about 1.4 million files, it uses no more than 150 MB of memory.
 
 - Windows 11 (x64)
 - An account with administrator rights (one UAC approval is needed for each install, update, and uninstall)
-- [uv](https://docs.astral.sh/uv/) (installed automatically when you install from Scoop)
+- [uv](https://docs.astral.sh/uv/) (install it first, even when you install from Scoop)
 - Google Drive for desktop, if you want to search Google Drive
 
 ### Steps
