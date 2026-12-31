@@ -3,8 +3,8 @@
 use crate::google::MY_DRIVE;
 use crate::scope::Rules;
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::Path;
 
 /// 更新の間隔に選べる最短の分数。
@@ -273,9 +273,15 @@ impl Settings {
     }
 
     /// 設定の保存。
+    ///
+    /// ディスクへ書き切ってから置き換えるため、途中で電源が切れても、前か後の設定が残る。
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let working = path.with_extension("new");
-        fs::write(&working, toml::to_string(self).map_err(io::Error::other)?)?;
+        let text = toml::to_string(self).map_err(io::Error::other)?;
+        let mut file = File::create(&working)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
         fs::rename(working, path)
     }
 }
