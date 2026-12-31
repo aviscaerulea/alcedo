@@ -265,7 +265,7 @@ fn update_detected(engine: &Engine, rules: &Rules, drive: &Drive) -> io::Result<
         Merged::Updated(index) => Some(*index),
         Merged::NeedsFull => return Ok(false),
     };
-    succeed(engine, rules, &drive.name, index, position, false);
+    succeed(engine, rules, drive, index, position, false);
     Ok(true)
 }
 
@@ -315,15 +315,15 @@ fn ask(
             Reply::Failed(reason) => fail(engine, &drive.name, &io::Error::other(reason)),
             Reply::Full(position) => {
                 let index = read_full(&mut from, &scope, &drive.name, ROOT_RECORD)?;
-                succeed(engine, rules, &drive.name, Some(index), position, true);
+                succeed(engine, rules, drive, Some(index), position, true);
             }
             Reply::Changes(position) => {
                 let changes = read_changes(&mut from)?;
                 match merge(&drive.index, &scope, &drive.name, &changes) {
-                    Merged::Same => succeed(engine, rules, &drive.name, None, position, false),
+                    Merged::Same => succeed(engine, rules, drive, None, position, false),
                     Merged::Updated(index) => {
                         let index = *index;
-                        succeed(engine, rules, &drive.name, Some(index), position, false)
+                        succeed(engine, rules, drive, Some(index), position, false)
                     }
                     Merged::NeedsFull => {
                         *full = true;
@@ -389,10 +389,16 @@ fn update_other(
     match index {
         Ok(index) => {
             let save = everything && index.is_some();
-            succeed(engine, rules, &drive.name, index, Position::default(), save);
+            succeed(engine, rules, drive, index, Position::default(), save);
             listings.extend(listing.map(|listing| (drive.name.clone(), listing)));
         }
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+        // 途中で指定が変わったため、消した依頼を戻し、今の指定ですぐにやり直す。
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+            set(engine, &drive.name, |current| {
+                current.due |= drive.due;
+                current.places.extend_from_slice(&drive.places);
+            });
+        }
         Err(error) => fail(engine, &drive.name, &error),
     }
 }
@@ -411,15 +417,18 @@ impl Listing {
 
 /// 更新の成功の記録。
 ///
-/// `index` が `None` のとき、今の索引を保つ。
+/// `drive` は更新を始めたときの状態とし、`index` が `None` のとき、今の索引を保つ。
+/// 保った索引が更新の途中で差し替わっていた場合は、全件の読み直しの予約を残す。
 fn succeed(
     engine: &Engine,
     rules: &Rules,
-    name: &str,
+    drive: &Drive,
     index: Option<Index>,
     position: Position,
     save: bool,
 ) {
+    let name = &drive.name;
+    let is_new = index.is_some();
     if let Some(index) = index {
         engine.commit(name, index, rules);
         engine.catch_up(name);
@@ -428,19 +437,19 @@ fn succeed(
         let mut state = engine.lock();
         let current = state.settings.rules == *rules;
         let widened = widens(rules, &state.settings.rules);
-        let Some(drive) = state.drives.iter_mut().find(|d| d.name == name) else {
+        let Some(after) = state.drives.iter_mut().find(|d| d.name == *name) else {
             return;
         };
-        drive.position = position;
-        drive.updated = now();
-        drive.error = None;
-        if current {
-            drive.wants_full = false;
+        after.position = position;
+        after.updated = now();
+        after.error = None;
+        if current && (is_new || Arc::ptr_eq(&after.index, &drive.index)) {
+            after.wants_full = false;
         } else if widened {
-            drive.wants_full = true;
-            drive.due = true;
+            after.wants_full = true;
+            after.due = true;
         }
-        (save && current).then(|| drive.clone())
+        (save && current).then(|| after.clone())
     };
     if let Some(drive) = saved
         && let Err(error) = engine.save_drive(rules, &drive)
@@ -681,18 +690,66 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn idx_9_idx_10_an_update_stopped_by_an_exclusion_starts_again() {
+        let mut rig = Rig::new("stopped", &["one", "two"]);
+        rig.put("one/a-1.txt");
+        rig.put("two/a-2.txt");
+        let stop = |rig: &mut Rig, extension: &str| {
+            let batch = wait_for_due(&rig.engine, false);
+            let exclusion = Exclusion::Extension(extension.into());
+            rig.engine.exclude(&exclusion).unwrap();
+            let drive = &batch.drives[0];
+            update_other(&rig.engine, &batch.rules, drive, &mut rig.listings);
+        };
+        stop(&mut rig, "bak");
+        assert!(rig.engine.lock().drives[0].due);
+        rig.update();
+        assert_eq!(rig.found("txt"), ["a-1.txt", "a-2.txt"]);
+        rig.forget("one\\a-1.txt");
+        rig.forget("two\\a-2.txt");
+        let place = format!("{}\\two", rig.drive);
+        rig.engine.update_place(&place);
+        stop(&mut rig, "old");
+        let drive = rig.engine.lock().drives[0].clone();
+        assert_eq!((drive.due, drive.places), (false, vec![place]));
+        rig.update();
+        assert_eq!(rig.found("txt"), ["a-2.txt"]);
+    }
+
+    #[test]
+    fn exc_5_an_exclusion_added_and_removed_during_an_update_reads_everything() {
+        let work = std::env::temp_dir().join(format!("alcedo-readded-{}", std::process::id()));
+        let engine = sample(&work, &["a.txt", "b.bak"]);
+        let started = {
+            let drive = &mut engine.lock().drives[0];
+            (drive.wants_full, drive.due) = (false, false);
+            drive.clone()
+        };
+        let before = engine.settings();
+        let mut settings = before.clone();
+        settings.rules.extensions.push("bak".into());
+        engine.apply(settings).unwrap();
+        engine.apply(before.clone()).unwrap();
+        let position = Position::default();
+        succeed(&engine, &before.rules, &started, None, position, false);
+        let drive = engine.lock().drives[0].clone();
+        fs::remove_dir_all(&work).unwrap();
+        assert!(drive.wants_full && drive.due);
+    }
+
+    #[test]
     fn exc_4_rereads_when_an_update_started_before_the_undo() {
         let folder = std::env::temp_dir().join(format!("alcedo-updater-{}", std::process::id()));
         let engine = Engine::open(&folder).unwrap();
         engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
         let rules = engine.settings().rules;
-        let name = engine.status()[0].drive.clone();
         let reserved = |index| {
-            {
+            let started = {
                 let drive = &mut engine.lock().drives[0];
                 (drive.wants_full, drive.due) = (false, false);
-            }
-            succeed(&engine, &rules, &name, index, Position::default(), false);
+                drive.clone()
+            };
+            succeed(&engine, &rules, &started, index, Position::default(), false);
             let drive = &engine.lock().drives[0];
             drive.wants_full && drive.due
         };
