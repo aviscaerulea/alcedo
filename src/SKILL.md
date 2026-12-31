@@ -11,7 +11,7 @@ metadata:
 
 # alcedo
 
-Run it with the full path, because it is not on PATH:
+Run it with the full path, which works even when it is not on PATH:
 
 ```bash
 "C:/Program Files/alcedo/alcedo-cli.exe" [--limit <count>] <term>...
@@ -26,7 +26,7 @@ Run it with the full path, because it is not on PATH:
 ## Pitfalls
 
 - It searches names only. When looking for file contents, use another tool on the paths it returns
-- The index can lag behind the disk: by default up to 20 minutes for C: and D:, 60 minutes for Google Drive, and a day for changes that other people make on Google Drive
+- The index can lag behind the disk. By default, a search first takes in pending changes on C: and D:, waiting up to 1 second, so only changes that do not make it in time are missing; if the user chose updates at a fixed interval, the lag is up to that interval (20 minutes unless changed). Google Drive lags by up to 60 minutes by default, and by up to a day for changes that other people make
 - The index holds only the places and names the user chose. By default it covers C:, D:, and My Drive (not shared drives), and leaves out folders such as `AppData`, `node_modules`, `.git`, `target`, `dist`, `C:\Windows`, and `C:\ProgramData`, and extensions such as `tmp`, `pyc`, and `pdb`
 - When nothing matches, check the place with another tool before concluding that the file does not exist
 - When a result is on Google Drive, open it only if you need it, because opening it downloads the file
