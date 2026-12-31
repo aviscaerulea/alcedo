@@ -57,9 +57,7 @@ pub fn idle_roots(rules: &Rules) -> Vec<Option<Idle>> {
     let excluded = |root: &Vec<String>| {
         (1..=root.len()).find_map(|depth| {
             let path = paths.iter().position(|path| *path == root[..depth]);
-            let name = names
-                .iter()
-                .position(|name| depth > 1 && *name == root[depth - 1]);
+            let name = names.iter().position(|name| *name == root[depth - 1]);
             path.map(|at| Idle::Path(rules.folder_paths[at].clone()))
                 .or_else(|| name.map(|at| Idle::Name(rules.folder_names[at].clone())))
         })
@@ -375,7 +373,13 @@ mod tests {
                 &["out", "e:"],
                 &["d:\\data\\"]
             ),
-            [name("out"), name("out"), path("d:\\data\\"), None, None]
+            [
+                name("out"),
+                name("out"),
+                path("d:\\data\\"),
+                None,
+                name("e:")
+            ]
         );
         assert_eq!(
             idle(&["D:\\", "D:\\out"], &["out"], &["D:\\out"]),
