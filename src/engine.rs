@@ -130,6 +130,7 @@ pub(crate) struct State {
 pub struct Engine {
     folder: PathBuf,
     state: Mutex<State>,
+    saving: Mutex<()>,
     wake: Condvar,
     searchers: ThreadPool,
 }
@@ -175,6 +176,7 @@ impl Engine {
         Ok(Engine {
             folder: folder.to_owned(),
             state: Mutex::new(state),
+            saving: Mutex::new(()),
             wake: Condvar::new(),
             searchers: ThreadPoolBuilder::new()
                 .num_threads(THREADS)
@@ -634,7 +636,10 @@ impl Engine {
     }
 
     /// 1 つのドライブの索引の保存。
+    ///
+    /// 終了時の保存と更新の後の保存は同じ作業用のファイルを使うため、1 つずつ行う。
     pub(crate) fn save_drive(&self, rules: &Rules, drive: &Drive) -> io::Result<()> {
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         store::save(
             &index_path(&self.folder, &drive.name),
             rules,
@@ -988,6 +993,28 @@ mod tests {
         engine.save().unwrap();
         let again = Engine::open(&place.0).unwrap();
         assert_eq!(names(&again, "report")[0], "old-report.txt");
+    }
+
+    #[test]
+    fn ins_3_saving_twice_at_once_keeps_the_index_readable() {
+        let (engine, place) = engine("saving");
+        let rules = engine.settings().rules;
+        let drive = engine.lock().drives[0].clone();
+        let other = Drive {
+            index: Arc::default(),
+            ..drive.clone()
+        };
+        thread::scope(|s| {
+            for drive in [&drive, &other] {
+                let (engine, rules) = (&engine, &rules);
+                s.spawn(move || {
+                    for _ in 0..30 {
+                        engine.save_drive(rules, drive).unwrap();
+                    }
+                });
+            }
+        });
+        assert!(store::load(&index_path(&place.0, "D:"), &rules).is_some());
     }
 
     #[test]
