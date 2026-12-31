@@ -771,7 +771,7 @@ def isolate(own_clipboard):
 def clean(drive, name, work):
     """場面が残した、自動起動の登録、ドライブの割り当て、一時フォルダーの削除
 
-    ドライブ文字が `work` 以外に割り当てられていれば、ほかのプログラムのものなので解除しない。
+    ドライブ文字が `work` の下の `drive` 以外に割り当てられていれば、ほかのプログラムのものなので解除しない。
     """
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_SET_VALUE) as key, contextlib.suppress(FileNotFoundError):
         winreg.DeleteValue(key, name)
