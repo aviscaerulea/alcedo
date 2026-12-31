@@ -183,6 +183,7 @@ fn wait_for_due(engine: &Engine, fixed: bool) -> Batch {
             drive.due = false;
             drive.places.clear();
             drive.edits.clear();
+            drive.started += 1;
         }
         if !due.is_empty() {
             return Batch {
@@ -940,6 +941,24 @@ pub(crate) mod tests {
         rig.engine.exclude(&exclusion).unwrap();
         rig.put("b-1.bak");
         rig.update_on_time();
+        assert!(rig.engine.undo_exclusion().unwrap());
+        let drive = rig.engine.lock().drives[0].clone();
+        assert!(drive.wants_full && drive.due);
+        rig.update();
+        assert_eq!(rig.found("1"), ["a-1.txt", "b-1.bak"]);
+    }
+
+    #[test]
+    fn exc_4_idx_10_an_undo_reads_what_an_update_of_a_place_passed_over() {
+        let mut rig = Rig::new("passed-place", &[""]);
+        rig.put("a-1.txt");
+        rig.update();
+        rig.listings.clear();
+        let exclusion = Exclusion::Extension("bak".into());
+        rig.engine.exclude(&exclusion).unwrap();
+        rig.put("b-1.bak");
+        rig.engine.update_place(&format!("{}\\", rig.drive));
+        rig.update();
         assert!(rig.engine.undo_exclusion().unwrap());
         let drive = rig.engine.lock().drives[0].clone();
         assert!(drive.wants_full && drive.due);

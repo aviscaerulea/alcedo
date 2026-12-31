@@ -107,6 +107,7 @@ pub(crate) struct Drive {
     pub(crate) fixed: bool,
     pub(crate) asked: u64,
     pub(crate) served: u64,
+    pub(crate) started: u64,
     pub(crate) cost: Duration,
     pub(crate) opened: Vec<(String, u32)>,
 }
@@ -410,8 +411,8 @@ impl Engine {
                 && !before.wants_full
                 && before.position != Position::default();
             let is_same = Arc::ptr_eq(&drive.index, &after);
-            // ほかのドライブの変更の通知は 1 回しか受け取れず、除外中の更新が読み飛ばした分は戻らない。
-            let is_passed = !drive.fixed && drive.read != before.read;
+            // ほかのドライブの変更の通知は 1 回しか受け取れず、除外中に始めた更新が読み飛ばした分は戻らない。
+            let is_passed = !drive.fixed && drive.started != before.started;
             if is_followed || is_same {
                 drive.index = before.index;
                 drive.position = before.position;
@@ -770,6 +771,7 @@ impl Drive {
             fixed: false,
             asked: 0,
             served: 0,
+            started: 0,
             cost: Duration::ZERO,
             index: Arc::default(),
             position: saved.position,
