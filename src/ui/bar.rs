@@ -1692,6 +1692,17 @@ unsafe extern "system" fn list_proc(
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => LRESULT(0),
+        // 標準の滑らかなスクロールは、1 段ごとに画面を 0.3 秒ほど止めるため、描画を止めて動かす。
+        WM_MOUSEWHEEL | WM_VSCROLL => {
+            // SAFETY: 自分の子ウィンドウと、受け取った引数だけを渡す。
+            unsafe {
+                SendMessageW(window, WM_SETREDRAW, Some(WPARAM(0)), None);
+                let result = DefSubclassProc(window, message, wparam, lparam);
+                SendMessageW(window, WM_SETREDRAW, Some(WPARAM(1)), None);
+                let _ = RedrawWindow(Some(window), None, None, RDW_INVALIDATE | RDW_FRAME);
+                result
+            }
+        }
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             bar.paint_list();

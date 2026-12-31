@@ -44,7 +44,7 @@ WM_SETFOCUS, WM_KILLFOCUS = 0x7, 0x8
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP = 0x201, 0x202, 0x204, 0x205
 WM_COPYDATA, WM_CONTEXTMENU, NIN_SELECT, WM_MOUSEMOVE = 0x4A, 0x7B, 0x400, 0x200
 LB_GETTEXT, LB_GETTEXTLEN, LB_GETCOUNT, LB_SETCURSEL, LB_GETCURSEL = 0x189, 0x18A, 0x18B, 0x186, 0x188
-LB_GETITEMHEIGHT, TTM_GETTEXT = 0x1A1, 0x438
+LB_GETITEMHEIGHT, LB_GETTOPINDEX, TTM_GETTEXT = 0x1A1, 0x18E, 0x438
 CB_SETCURSEL, CBN_SELCHANGE = 0x14E, 1
 EM_SETSEL = 0xB1
 VK_RETURN, VK_CONTROL, VK_ESCAPE, VK_DOWN = 0x0D, 0x11, 0x1B, 0x28
@@ -411,8 +411,9 @@ def saved():
 
 
 def scene_bar():
-    """BAR-1、BAR-3、BAR-7、FND-1〜FND-4、EXC-1：表示、照合、並び順、閉じる操作"""
+    """BAR-1、BAR-3、BAR-7、BAR-14、FND-1〜FND-4、EXC-1：表示、照合、並び順、スクロール、閉じる操作"""
     put("設計/ＡＢＣ見積.txt", "設計/memo.txt", "サーバー/log.txt", "server-log.txt", "log.txt", "skip/log.txt", "a.bak")
+    put(*[f"多数{at:02}.txt" for at in range(60)])
     for name, age in [("log.txt", 0), ("server-log.txt", 9), ("サーバー/log.txt", 5), ("設計/memo.txt", 1), ("設計/ＡＢＣ見積.txt", 2)]:
         os.utime(FILES / name, (2e9 - age, 2e9 - age))
     configure(folder_names=["skip"], extensions=["bak"])
@@ -435,6 +436,19 @@ def scene_bar():
     app.finds("log", ["log.txt", "サーバー\\log.txt", "server-log.txt"])
     app.finds("設計", ["設計", "設計\\memo.txt", "設計\\ＡＢＣ見積.txt"])
     shoot(app.bar, "results")
+    app.type("多数")
+    assert until(lambda: len(app.items()) == 60), f"BAR-14: 結果が足りない：{len(app.items())}"
+    for name, message, down, up in [("ホイール", 0x20A, -120 << 16 & 0xFFFFFFFF, 120 << 16), ("スクロールバー", 0x115, 3, 2)]:
+        times = []
+        for step in [down] * 4 + [up] * 4:
+            before, begin = user.SendMessageW(app.list, LB_GETTOPINDEX, 0, 0), time.perf_counter()
+            user.SendMessageW(app.list, message, step, 0)
+            user.UpdateWindow(app.list)
+            times.append(time.perf_counter() - begin)
+            moved = user.SendMessageW(app.list, LB_GETTOPINDEX, 0, 0) - before
+            assert (moved > 0) == (step == down) and moved, f"BAR-14: {name}で動かない：{moved}"
+        assert sorted(times)[4] < 0.05, f"BAR-14: {name}のスクロールが遅い：{times}"
+    shoot(app.bar, "scrolled")
     app.key(VK_ESCAPE)
     assert until(lambda: not app.visible()), "BAR-3: Esc で閉じない"
     app.show()
