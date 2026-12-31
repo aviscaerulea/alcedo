@@ -391,6 +391,7 @@ impl Engine {
     ///
     /// 取り消せるものがなければ何もせず、`false` を返す。
     /// 設定の保存に失敗した場合は、もう一度取り消せる。
+    /// 除外の追加より後にあった削除と改名は、戻した索引にも反映する。
     pub fn undo_exclusion(&self) -> io::Result<bool> {
         let mut state = self.lock();
         let Some(rules) = state.undo.as_ref().map(|undo| undo.rules.clone()) else {
@@ -405,6 +406,7 @@ impl Engine {
         let detects = state.detects();
         let undo = state.undo.take().into_iter();
         let before = undo.flat_map(|undo| undo.before.into_iter().zip(undo.after));
+        let mut missed = Vec::new();
         for (drive, (before, after)) in state.drives.iter_mut().zip(before) {
             let is_followed = detects
                 && drive.fixed
@@ -413,6 +415,13 @@ impl Engine {
             let is_same = Arc::ptr_eq(&drive.index, &after);
             // ほかのドライブの変更の通知は 1 回しか受け取れず、除外中に始めた更新が読み飛ばした分は戻らない。
             let is_passed = !drive.fixed && drive.started != before.started;
+            if is_same && !is_followed {
+                missed.extend(
+                    drive
+                        .edits
+                        .extract_if(.., |edit| !before.edits.contains(edit)),
+                );
+            }
             if is_followed || is_same {
                 drive.index = before.index;
                 drive.position = before.position;
@@ -426,6 +435,10 @@ impl Engine {
             }
         }
         self.wake.notify_all();
+        drop(state);
+        for (change, at) in &missed {
+            self.edit(change, *at);
+        }
         Ok(true)
     }
 
@@ -1173,6 +1186,29 @@ mod tests {
         let drive = &state.drives[0];
         assert_eq!(drive.position, position);
         assert_eq!((drive.wants_full, drive.due), (false, true));
+    }
+
+    #[test]
+    fn act_6_exc_4_an_undo_keeps_the_changes_made_while_excluded() {
+        let (engine, _place) = engine("undo-edits");
+        let removed = |path: &str| Change::Removed(path.into());
+        let renamed = |from: &str, to: &str| Change::Renamed {
+            from: from.into(),
+            to: to.into(),
+        };
+        engine.change(&removed("D:\\report.txt"), Instant::now());
+        engine.change(
+            &renamed("D:\\old-report.txt", "D:\\report.txt"),
+            Instant::now(),
+        );
+        engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
+        engine.change(&removed("D:\\c.bak"), Instant::now());
+        engine.change(&renamed("D:\\log\\a.bak", "D:\\log\\d.bak"), Instant::now());
+        assert!(engine.undo_exclusion().unwrap());
+        let mut found = names(&engine, "bak");
+        found.sort();
+        assert_eq!(found, ["b.bak", "d.bak"]);
+        assert!(names(&engine, "report").contains(&"report.txt".to_owned()));
     }
 
     #[test]
