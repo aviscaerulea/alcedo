@@ -1,4 +1,9 @@
 # alcedo
+[![日本語](https://img.shields.io/badge/lang-日本語-red)](README.md)
+[![English](https://img.shields.io/badge/lang-English-blue)](README.en.md)
+[![Release](https://img.shields.io/github/v/release/aviscaerulea/alcedo)](https://github.com/aviscaerulea/alcedo/releases/latest)
+[![License](https://img.shields.io/github/license/aviscaerulea/alcedo)](LICENSE)
+[![Build](https://github.com/aviscaerulea/alcedo/actions/workflows/release.yml/badge.svg)](https://github.com/aviscaerulea/alcedo/actions/workflows/release.yml)
 
 Windows に常駐し、ショートカットキー 1 つで開く検索バーから、ファイル、フォルダー、アプリを瞬時に探すツールです。
 100 万件を超えるファイルでも打つそばから結果が並び、待機中に使う CPU は 1% 以下です。
@@ -24,13 +29,28 @@ Windows に常駐し、ショートカットキー 1 つで開く検索バーか
 
 - Windows 11（x64）
 - 管理者権限を持つアカウント（導入、更新、取り外しのときに UAC の承認が 1 回必要）
-- [Scoop](https://scoop.sh/)
+- [uv](https://docs.astral.sh/uv/)（Scoop で導入する場合は自動で入る）
 - Google ドライブを検索する場合は、パソコン版 Google ドライブ
 
 ### 手順
 
+どちらの方法でも、配置と、Windows の起動時に始める設定まで終わり、alcedo が起動します。
+
+#### リリースの ZIP から
+
+[リリースのページ](https://github.com/aviscaerulea/alcedo/releases/latest)から ZIP をダウンロードします。
+ダウンロードした ZIP を展開します。
+展開したフォルダーを PowerShell で開きます。
+続けて、次のコマンドを実行します。
+更新するときも、新しい ZIP で同じ操作をします。
+
+```powershell
+uv run --no-project install.py install .
+```
+
+#### Scoop から
+
 PowerShell で次のコマンドを実行します。
-配置と、Windows の起動時に始める設定まで終わり、alcedo が起動します。
 
 ```powershell
 scoop bucket add aviscaerulea https://github.com/aviscaerulea/scoop-bucket
@@ -43,11 +63,19 @@ scoop install aviscaerulea/alcedo
 scoop update alcedo
 ```
 
-取り外すときは、次のコマンドを実行します。
+#### アンインストール
+
 設定、履歴、索引もすべて消えます。
+Scoop で導入した場合は、次のコマンドを実行します。
 
 ```powershell
 scoop uninstall alcedo
+```
+
+ZIP で導入した場合は、展開したフォルダーで次のコマンドを実行します。
+
+```powershell
+uv run --no-project install.py uninstall
 ```
 
 「コマンドと AI エージェント」の手順で Claude Code にスキルを入れた場合、そのスキルは残ります。
@@ -84,6 +112,8 @@ alcedo が動いている間は、コマンドでも検索できます。
 ```powershell
 alcedo-cli 設計 見積
 ```
+
+ZIP で導入した場合は、`alcedo-cli` を `& "$env:ProgramFiles\alcedo\alcedo-cli.exe"` と書き換えて実行します。
 
 AI エージェントに使い方を教えるスキル（`SKILL.md`）は、`--skill` を付けると出力します。
 Claude Code で使うには、PowerShell 7 で次のコマンドを実行します。

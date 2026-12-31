@@ -1,0 +1,153 @@
+# alcedo
+[![日本語](https://img.shields.io/badge/lang-日本語-red)](README.md)
+[![English](https://img.shields.io/badge/lang-English-blue)](README.en.md)
+[![Release](https://img.shields.io/github/v/release/aviscaerulea/alcedo)](https://github.com/aviscaerulea/alcedo/releases/latest)
+[![License](https://img.shields.io/github/license/aviscaerulea/alcedo)](LICENSE)
+[![Build](https://github.com/aviscaerulea/alcedo/actions/workflows/release.yml/badge.svg)](https://github.com/aviscaerulea/alcedo/actions/workflows/release.yml)
+
+A tool that stays resident in Windows and instantly finds files, folders, and apps from a search bar opened with a single shortcut key.
+Even with more than a million files, results appear as you type, and it uses no more than 1% of the CPU while idle.
+Even with about 1.4 million files, it uses no more than 150 MB of memory.
+
+![Search bar with a list of results](assets/screenshot.png)
+
+## Features
+
+- Results as you type: sorts and shows the results when you type
+- Search that ignores differences in notation: treats full-width and half-width, upper and lower case, and hiragana and katakana as the same characters
+- Narrowing that also uses folder names: narrows by parts of folder and file names when you type several words such as `design quote`
+- Reflects file changes: shows files in searches shortly after you create or rename them
+- Frequently used items first: puts items you have opened before, and apps, near the top
+- Actions from the results: lets you choose copy, rename, delete, or the standard Windows menu when you right-click
+- Exclusion on the spot: excludes all folders with the same name or files with the same extension when you choose to exclude a result
+- Google Drive search: searches names only, without downloading files
+- Search from AI agents: shows results from the same index when you run a command
+
+## Installation
+
+### Requirements
+
+- Windows 11 (x64)
+- An account with administrator rights (one UAC approval is needed for each install, update, and uninstall)
+- [uv](https://docs.astral.sh/uv/) (installed automatically when you install from Scoop)
+- Google Drive for desktop, if you want to search Google Drive
+
+### Steps
+
+Either way, the files are put in place, alcedo is set to start with Windows, and alcedo starts.
+
+#### From the release ZIP
+
+Download the ZIP from the [release page](https://github.com/aviscaerulea/alcedo/releases/latest) and extract it.
+Open the extracted folder in PowerShell and run the following command.
+To update, do the same with the new ZIP.
+
+```powershell
+uv run --no-project install.py install .
+```
+
+#### From Scoop
+
+Run the following commands in PowerShell.
+
+```powershell
+scoop bucket add aviscaerulea https://github.com/aviscaerulea/scoop-bucket
+scoop install aviscaerulea/alcedo
+```
+
+To update, run the following command.
+
+```powershell
+scoop update alcedo
+```
+
+#### Uninstall
+
+This also deletes all settings, history, and the index.
+If you installed from Scoop, run the following command.
+
+```powershell
+scoop uninstall alcedo
+```
+
+If you installed from the ZIP, run the following command in the extracted folder.
+
+```powershell
+uv run --no-project install.py uninstall
+```
+
+If you added the skill to Claude Code by following "Command line and AI agents", the skill remains.
+Delete it with the following command.
+
+```powershell
+Remove-Item -Recurse "$HOME\.claude\skills\alcedo"
+```
+
+## Usage
+
+Press `Alt + Space` to open the search bar.
+Then type part of the name you are looking for.
+Separate words with spaces to show only items that contain all of them.
+
+| Key | Action |
+| --- | --- |
+| `↑` `↓` | Select a result |
+| `Enter` | Open or launch |
+| `Ctrl + Enter` | Show it selected in its folder |
+| `Alt + C` | Copy the full path |
+| `F2` | Rename |
+| `Alt + Delete` | Move to the Recycle Bin |
+| `Alt + X`, right-click | Show the action menu (exclusion is also here) |
+| `Ctrl + Z` | Undo an exclusion right after making it |
+| `Esc` | Close |
+
+### Command line and AI agents
+
+While alcedo is running, you can also search from the command line.
+It prints the full paths of files and folders, one per line (apps are not included).
+It shows up to 50 results; add `--limit <count>` to change this to any number from 1 to 10000.
+
+```powershell
+alcedo-cli design quote
+```
+
+If you installed from the ZIP, run it with `& "$env:ProgramFiles\alcedo\alcedo-cli.exe"` in place of `alcedo-cli`.
+
+Add `--skill` to print a skill (`SKILL.md`) that teaches AI agents how to use it.
+To use it in Claude Code, run the following commands in PowerShell 7.
+
+```powershell
+mkdir -Force "$HOME\.claude\skills\alcedo"
+alcedo-cli --skill > "$HOME\.claude\skills\alcedo\SKILL.md"
+```
+
+After updating alcedo, run them again if the `hash` value in the output of `--skill` differs from the one in your `SKILL.md`.
+
+## Configuration
+
+Click the icon in the notification area to open the settings window.
+You can mainly change the following.
+
+- Places to search, what to exclude, and how file changes are reflected (detect and reflect together, or reflect at a fixed interval)
+- The number of results shown at once, the spacing between results, and the color theme (light or dark)
+- The monitor that shows the search bar, when the search bar closes, the shortcut key, and whether to start with Windows
+
+A place to search that is not used, because it overlaps another place or is excluded, has a dashed line and a mark.
+Hover over it to see the reason.
+
+Settings are saved in `%LOCALAPPDATA%\rapiq\settings.toml`.
+You can change the CPU limit used for reflecting changes with `idle_cpu_limit` in this file (in %, 1 by default).
+
+By default, alcedo searches `C:\`, `D:\`, and My Drive in Google Drive.
+To search shared drives as well, choose them under "Google ドライブ" (Google Drive) in the settings window.
+Then save the settings.
+If you choose "新しい共有ドライブも自動で検索する" (search new shared drives automatically), shared drives added later are also searched, and only the ones you uncheck are excluded.
+
+## Limitations
+
+- Only names are searched, not file contents
+- Changes on drives other than fixed drives, such as Google Drive, appear after the next index update (to reflect them right away, use "すべて更新" (update all) in the settings window)
+- Changes that other people make in Google Drive may take up to one day to appear
+- The more places you search, the more memory and search time are used
+- Once after startup, it connects to GitHub to check for a new version (search terms and file names are not sent)
+- The user interface is in Japanese only
