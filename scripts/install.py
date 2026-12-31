@@ -93,13 +93,16 @@ def programs(name):
 def place(user, source):
     """プログラムの配置、索引役のタスクの登録、旧名で導入したものの削除"""
     FOLDER.mkdir(exist_ok=True)
-    for program in programs(NAME):
+    body, *others = programs(NAME)
+    for program in others:
         retry(lambda program=program: shutil.copyfile(Path(source) / program, FOLDER / program))
     command = escape(str(FOLDER / "alcedo-indexer.exe"))
     with tempfile.TemporaryDirectory(prefix="alcedo-") as folder:
         task = Path(folder) / "task.xml"
         task.write_text(TASK.format(user=escape(user), command=command, pipe=rf"\\.\pipe\{NAME}"), encoding="utf-16")
         run(["schtasks", "/create", "/tn", NAME, "/xml", str(task), "/f"])
+    # 本体の有無で導入済みかを判定するため、途中で失敗したときに残らないよう、最後に置く。
+    retry(lambda: shutil.copyfile(Path(source) / body, FOLDER / body))
     remove(OLD_NAME)
 
 
@@ -133,9 +136,12 @@ def installed():
     return [program for name in (NAME, OLD_NAME) if (program := PROGRAM_FILES / name / f"{name}.exe").exists()]
 
 
-def quit_running():
-    """動いている alcedo の終了"""
-    for program in installed():
+def quit_running(*others):
+    """動いている alcedo の終了
+
+    導入済みのものがなければ、`others` の本体を使って、ほかの場所から動いているものを終了させる。
+    """
+    for program in installed() or others:
         subprocess.run([str(program), "--quit"], check=True, timeout=60)
 
 
@@ -160,7 +166,7 @@ def install(source):
     if missing := [program for program in programs(NAME) if not (source / program).is_file()]:
         sys.exit(f"{source} に、導入するプログラムがない：{'、'.join(missing)}")
     is_new = not installed()
-    quit_running()
+    quit_running(source / f"{NAME}.exe")
     elevate("place", f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}", str(source))
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
         if forget_startup(key, OLD_NAME) or is_new:

@@ -33,14 +33,18 @@ HOLD = [sys.executable, "-c", "input(1)"]
 
 tasks = set()
 calls = []
+broken = []
 start = subprocess.Popen
 run = subprocess.run
 elevate = target.elevate
 
 
 def fake_run(command, **_options):
-    """コマンドの偽物。タスクの登録と削除だけを覚える"""
+    """コマンドの偽物。タスクの登録と削除だけを覚え、`broken` にある操作は 1 回だけ失敗させる"""
     calls.append((Path(command[0]).name, command[1]))
+    if command[1] in broken:
+        broken.remove(command[1])
+        return subprocess.CompletedProcess(command, 1, "", "失敗")
     known = command[0] == "schtasks" and command[3] in tasks
     if command[1] == "/create":
         tasks.add(command[3])
@@ -124,8 +128,20 @@ try:
     check_elevation()
     target.install(BUILT)
     check("INS-1：新しい導入", new, new, new, False)
+    if calls[0] != ("alcedo.exe", "--quit"):
+        sys.exit(f"NG INS-1：ほかの場所から動いている alcedo を終了させない：{calls}")
     target.uninstall()
     check("INS-2：取り外し", set(), set(), set(), False)
+
+    broken.append("/create")
+    try:
+        target.install(BUILT)
+        sys.exit("NG INS-1：タスクの登録に失敗しても導入を続けた")
+    except RuntimeError:
+        pass
+    target.install(BUILT)
+    check("INS-1：失敗した導入のやり直し", new, new, new, False)
+    target.uninstall()
 
     put_rapiq(with_startup=True)
     (BUILT / "alcedo-indexer.exe").rename(BUILT / "none")
