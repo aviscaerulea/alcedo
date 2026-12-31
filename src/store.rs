@@ -210,7 +210,7 @@ mod tests {
     use crate::scope::Scope;
 
     #[test]
-    fn idx_5_exc_10_saved_index_is_restored_when_intact() {
+    fn exc_10_saved_index_is_restored_when_intact() {
         let rules = Rules {
             roots: vec!["C:\\".into()],
             ..Rules::default()

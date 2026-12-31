@@ -198,7 +198,7 @@ fn wait_for_due(engine: &Engine, fixed: bool) -> Batch {
 
 /// 固定ドライブの更新。
 ///
-/// 変更を検知する設定では、変更履歴を自分で読み、読めないものだけを索引役に任せる。
+/// 変更を検知する設定では、変更履歴を自分で読み、読めないものと、全件の読み直しが要るものだけを索引役に任せる。
 fn update_fixed(engine: &Engine, outside: &Outside, batch: &Batch) {
     let mut rest = Vec::new();
     let mut unreadable = Vec::new();

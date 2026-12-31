@@ -1489,7 +1489,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_WARN => {
             bar.stays.set(false);
-            // SAFETY: `Bar::run` が同じ型の値を送っている。
+            // SAFETY: `Bar::start` が同じ型の値を送っている。
             bar.warn(&unsafe { take::<String>(lparam) });
         }
         WM_UPDATED => {

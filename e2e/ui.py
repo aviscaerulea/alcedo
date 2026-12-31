@@ -576,7 +576,7 @@ def scene_settings():
     app.type("keep")
     assert until(lambda: app.items() == []), "SET-2: 保存しても反映しない"
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN) as key:
-        assert winreg.QueryValueEx(key, NAME)[0] == f'"{EXE}"', "SET-1: 自動起動を登録していない"
+        assert winreg.QueryValueEx(key, NAME)[0] == f'"{EXE}"', "SET-2: 自動起動を登録していない"
     form.click(STARTUP)
     form.click(SAVE)
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN) as key:
