@@ -822,23 +822,28 @@ def main():
     if len(free) < len(scenes):
         sys.exit(f"空いているドライブ文字が足りない：{len(scenes)} 場面に対して {len(free)} 個")
     running = []
-    for name, letter in zip(scenes, free, strict=False):
-        own_name, work = f"alcedo-test-{name}-{os.getpid()}", tempfile.mkdtemp(prefix="alcedo-e2e-")
-        process = subprocess.Popen([sys.executable, __file__, "--scene", letter, name, own_name, work], stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-        running.append((name, process, f"{letter}:", own_name, work))
     failed = 0
-    for name, process, drive, own_name, work in running:
-        try:
-            output = process.communicate(timeout=60)[0]
-        except subprocess.TimeoutExpired:
+    try:
+        for name, letter in zip(scenes, free, strict=False):
+            own_name, work = f"alcedo-test-{name}-{os.getpid()}", tempfile.mkdtemp(prefix="alcedo-e2e-")
+            process = subprocess.Popen([sys.executable, __file__, "--scene", letter, name, own_name, work], stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+            running.append((name, process, f"{letter}:", own_name, work))
+        for name, process, *_ in running:
+            try:
+                output = process.communicate(timeout=60)[0]
+            except subprocess.TimeoutExpired:
+                process.kill()
+                output = f"{process.communicate()[0]}60 秒を過ぎても終わらないため、止めた"
+            failed += process.returncode != 0
+            print(f"{'NG' if process.returncode else 'OK'} {name}: {globals()[f'scene_{name}'].__doc__}")
+            if process.returncode:
+                print(output)
+    finally:
+        for _, process, drive, own_name, work in running:
             process.kill()
-            output = f"{process.communicate()[0]}60 秒を過ぎても終わらないため、止めた"
-        clean(drive, own_name, work)
-        failed += process.returncode != 0
-        print(f"{'NG' if process.returncode else 'OK'} {name}: {globals()[f'scene_{name}'].__doc__}")
-        if process.returncode:
-            print(output)
+            process.wait()
+            clean(drive, own_name, work)
     print(f"{len(running)} 場面のうち {failed} 場面が失敗")
     return failed != 0
 
