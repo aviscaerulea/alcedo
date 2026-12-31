@@ -553,6 +553,8 @@ impl Bar {
         unsafe {
             if !is_same {
                 let top = SendMessageW(self.list, LB_GETTOPINDEX, None, None).0 as usize;
+                let shown = top..top + self.rows.get() as usize;
+                let is_away = self.selected_row().is_some_and(|row| !shown.contains(&row));
                 SendMessageW(self.list, WM_SETREDRAW, Some(WPARAM(0)), None);
                 SendMessageW(self.list, LB_RESETCONTENT, None, None);
                 for item in &found {
@@ -572,6 +574,10 @@ impl Bar {
                     SendMessageW(self.list, LB_SETTOPINDEX, Some(WPARAM(top)), None);
                 }
                 SendMessageW(self.list, LB_SETCURSEL, Some(WPARAM(row)), None);
+                // `LB_SETCURSEL` は選んだ行までスクロールするため、離れた行を見ていたときは戻す。
+                if keeps && is_away {
+                    SendMessageW(self.list, LB_SETTOPINDEX, Some(WPARAM(top)), None);
+                }
                 SendMessageW(self.list, WM_SETREDRAW, Some(WPARAM(1)), None);
             } else if self.selected_row() != Some(row) {
                 SendMessageW(self.list, LB_SETCURSEL, Some(WPARAM(row)), None);
@@ -718,6 +724,14 @@ impl Bar {
         usize::try_from(at).ok()
     }
 
+    /// 選択中の行が見える位置までのスクロール。
+    fn scroll_to_selection(&self) {
+        if let Some(row) = self.selected_row() {
+            // SAFETY: 自分の子ウィンドウだけを渡す。
+            unsafe { SendMessageW(self.list, LB_SETCURSEL, Some(WPARAM(row)), None) };
+        }
+    }
+
     /// 選択中の結果。
     fn selected(&self) -> Option<Found> {
         self.results.borrow().get(self.selected_row()?).cloned()
@@ -810,6 +824,7 @@ impl Bar {
             _ => None,
         };
         let stem = stem.filter(|stem| !stem.is_empty()).unwrap_or(name);
+        self.scroll_to_selection();
         let row = self.row_place(self.selected_row().unwrap_or(0));
         // SAFETY: 自分の子ウィンドウと、呼び出しの間有効な文字列だけを渡す。
         unsafe {
@@ -935,7 +950,10 @@ impl Bar {
         };
         let system = Rc::new(system);
         let choices = self.engine.exclusions(&found);
-        let at = at.unwrap_or_else(|| self.below_selection());
+        let at = at.unwrap_or_else(|| {
+            self.scroll_to_selection();
+            self.below_selection()
+        });
         self.system.replace(Some(system.clone()));
         self.busy.set(true);
         let is_app = matches!(found, Found::App(_));
