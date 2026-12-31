@@ -551,7 +551,15 @@ impl Form {
         let text = match place {
             _ if idle.is_some() => idle.unwrap_or_default(),
             None => "更新する場所を、一覧から選んでください。".to_owned(),
-            Some(place) if !self.bar.engine().settings().rules.roots.contains(&place) => {
+            Some(place)
+                if !self
+                    .bar
+                    .engine()
+                    .settings()
+                    .rules
+                    .active_roots()
+                    .contains(&&place) =>
+            {
                 "まだ保存していない場所です。先に「保存」を押してください。".to_owned()
             }
             Some(place) => {
@@ -586,6 +594,8 @@ impl Form {
                 let Some(form) = current().filter(|_| choice != before) else {
                     return;
                 };
+                let mut rules = form.bar.engine().settings().rules;
+                form.write_rules(&mut rules);
                 choice.write(&mut rules, &drive);
                 form.roots.replace(rules.roots.clone());
                 form.exclusions.replace(exclusions(&rules));
@@ -664,7 +674,7 @@ impl Form {
             Ok(()) => self.set_text(MESSAGE, "保存しました。"),
             Err(e) => self.set_text(MESSAGE, &format!("保存できません：{e}")),
         }
-        self.bar.use_hotkey(self.hotkey.get());
+        self.bar.use_hotkey(self.bar.engine().settings().hotkey);
         self.bar.settings_changed();
         self.refresh_theme();
         self.show_status();
