@@ -130,6 +130,7 @@ You can mainly change the following.
 
 - Places to search, what to exclude, and how file changes are reflected (detect and reflect together, or reflect at a fixed interval)
 - The number of results shown at once, the spacing between results, and the color theme (light or dark)
+- The delay between typing and searching (100 ms by default; 0 searches immediately on every keystroke)
 - The monitor that shows the search bar, when the search bar closes, the shortcut key, and whether to start with Windows
 
 A place to search that is not used, because it overlaps another place or is excluded, has a dashed line and a mark.

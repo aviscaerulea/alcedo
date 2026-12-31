@@ -51,7 +51,7 @@ VK_RETURN, VK_CONTROL, VK_ESCAPE, VK_DOWN = 0x0D, 0x11, 0x1B, 0x28
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
 ROOTS, STATUS, UPDATE, EXCLUSIONS, EXCLUSION_REMOVE, KIND, TEXT, EXCLUSION_ADD, COUNT = 10, 13, 14, 20, 21, 22, 23, 24, 26
 OTHER_INTERVAL, HOTKEY, STARTUP, MESSAGE, SAVE, BM_CLICK = 31, 32, 33, 34, 1, 0xF5
-UPDATE_PLACE, LOCAL_INTERVAL, COLOR, REFLECT = 15, 30, 37, 45
+UPDATE_PLACE, LOCAL_INTERVAL, COLOR, REFLECT, SEARCH_DELAY = 15, 30, 37, 45, 46
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 user = C.WinDLL("user32", use_last_error=True)
@@ -427,10 +427,9 @@ def scene_bar():
     assert abs(middle[0] - (work.left + work.right) / 2) < 3, "BAR-1: 左右の中央にない"
     assert (work.bottom - work.top) * 0.2 < middle[1] < (work.bottom - work.top) / 2, "BAR-1: 中央より上にない"
     shoot(app.bar, "empty")
-    app.finds("abc みつもり", [])
-    app.finds("ｓｋｉｐ", [])
-    app.finds("bak", [])
-    app.finds("設計 abc", ["設計\\ＡＢＣ見積.txt"])
+    for missing in ["abc みつもり", "ｓｋｉｐ", "bak"]:
+        app.finds("設計 abc", ["設計\\ＡＢＣ見積.txt"])
+        app.finds(missing, [])
     app.finds("ABC 設計", ["設計\\ＡＢＣ見積.txt"])
     app.finds("さーばー LOG", ["サーバー\\log.txt"])
     app.finds("log", ["log.txt", "サーバー\\log.txt", "server-log.txt"])
@@ -463,6 +462,48 @@ def scene_bar():
     assert until(lambda: not app.visible()), "BAR-3: Alt+F4 で閉じない"
     App()
     assert until(app.visible), "BAR-7: 2 つ目の起動で検索バーが開かない"
+
+
+def scene_delay():
+    """BAR-15〜BAR-17、SET-2、SET-16：入力してから検索を始めるまでの時間"""
+    script = 'CreateObject("Scripting.FileSystemObject").CreateTextFile(WScript.ScriptFullName & ".opened").Close'
+    put("alcedomark-a.vbs", "alcedomark-b.vbs", text=script)
+    configure(top="search_delay = 1000")
+    app = App().ready()
+    app.show()
+    app.type("alcedomark")
+    time.sleep(0.6)
+    begin = time.perf_counter()
+    app.type("alcedomark-a")
+    assert until(app.items), "BAR-15: 待った後に検索しない"
+    waited = time.perf_counter() - begin
+    assert 0.95 < waited < 1.6, f"BAR-15: 最後の入力から数えていない：{waited}"
+    assert app.items() == [f"{TOP}\\alcedomark-a.vbs"]
+    app.type("\b")
+    assert until(lambda: app.items() == [], 0.6), "BAR-17: 入力を消しても、すぐに結果が消えない"
+    app.type("alcedomark-b")
+    app.type("\b")
+    assert not until(app.items, 1.3), "BAR-17: 入力を消した後に検索した"
+    app.type("alcedomark-b")
+    app.key(VK_ESCAPE)
+    assert until(lambda: not app.visible())
+    app.show()
+    assert not until(app.items, 1.3), "BAR-17: 閉じた後に検索した"
+    app.type("alcedomark-b")
+    app.key(VK_RETURN)
+    assert until(lambda: not app.visible(), 0.7), "BAR-16: Enter を押しても待っている"
+    assert until((FILES / "alcedomark-b.vbs.opened").exists), "BAR-16: 先頭の結果を開かない"
+    form = app.settings()
+    assert form.text(SEARCH_DELAY) == "1000"
+    form.write(SEARCH_DELAY, "1001")
+    form.click(SAVE)
+    assert "0〜1000" in form.text(MESSAGE) and saved()["search_delay"] == 1000, "SET-16: 範囲外の時間を保存した"
+    form.write(SEARCH_DELAY, "0")
+    form.click(SAVE)
+    assert saved()["search_delay"] == 0, "SET-2: 時間を保存しない"
+    app.reopen()
+    app.type("alcedomark-a")
+    assert until(app.items, 0.6), "SET-2: 保存した時間を使わない"
 
 
 def scene_open():
@@ -693,8 +734,8 @@ def scene_detect():
     assert found.stdout == f"{TOP}\\alcedomark-c.txt\n", f"IDX-14: CLI で直前の変更が出ない：{found}"
     (FILES / "alcedomark-c.txt").rename(FILES / "alcedomark-d.txt")
     app.show()
-    app.finds("alcedomark-c", [])
     app.finds("alcedomark-d", ["alcedomark-d.txt"])
+    app.finds("alcedomark-c", [])
 
 
 def scene_release():

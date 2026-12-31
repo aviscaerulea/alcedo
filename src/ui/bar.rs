@@ -53,6 +53,7 @@ const HOTKEY: i32 = 1;
 const EDIT_ID: i32 = 100;
 const LIST_ID: i32 = 101;
 const RENAME_ID: i32 = 102;
+const SEARCH_TIMER: usize = 1;
 const LIMIT: usize = 200;
 const MOST_CHANGES: usize = 20;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
@@ -106,6 +107,7 @@ pub struct Bar {
     requests: Sender<Request>,
     number: Cell<u64>,
     shown_number: Cell<u64>,
+    waits: Cell<bool>,
     open_when_ready: Cell<bool>,
     pressed: RefCell<Option<Found>>,
     results: RefCell<Vec<Found>>,
@@ -230,6 +232,7 @@ impl Bar {
                 engine,
                 number: Cell::new(0),
                 shown_number: Cell::new(0),
+                waits: Cell::new(false),
                 open_when_ready: Cell::new(false),
                 pressed: RefCell::default(),
                 results: RefCell::default(),
@@ -454,6 +457,7 @@ impl Bar {
     /// 入力と結果の消去。
     fn reset(&self) {
         self.end_rename();
+        self.stop_waiting();
         self.stays.set(false);
         self.missed.set(false);
         self.keeps.set(false);
@@ -478,8 +482,32 @@ impl Bar {
         window_text(self.edit)
     }
 
+    /// 入力が変わった後の、設定した時間を置いた検索。
+    ///
+    /// 待っている間に入力が変わると、時間を数え直す。
+    fn search_later(&self) {
+        let delay = self.engine.settings().search_delay;
+        if delay == 0 || self.text().trim().is_empty() {
+            self.search();
+            return;
+        }
+        self.number.set(self.number.get() + 1);
+        self.waits.set(true);
+        // SAFETY: 自分のウィンドウだけを渡す。
+        unsafe { SetTimer(Some(self.window), SEARCH_TIMER, delay, None) };
+    }
+
+    /// 検索を始めるまでの待ちの取り消し。
+    fn stop_waiting(&self) {
+        if self.waits.take() {
+            // SAFETY: 自分のウィンドウだけを渡す。
+            let _ = unsafe { KillTimer(Some(self.window), SEARCH_TIMER) };
+        }
+    }
+
     /// 今の入力での検索の依頼。
     fn search(&self) {
+        self.stop_waiting();
         let number = self.number.get() + 1;
         self.number.set(number);
         let text = self.text();
@@ -492,8 +520,10 @@ impl Bar {
     }
 
     /// 索引が変わった後の、選んでいる結果を保った検索のやり直し。
+    ///
+    /// 検索を始める前なら、待った後の検索が新しい索引を使うため、何もしない。
     fn search_again(&self) {
-        if !self.is_visible() {
+        if !self.is_visible() || self.waits.get() {
             return;
         }
         if self.is_choosing() {
@@ -764,11 +794,14 @@ impl Bar {
 
     /// 選択中のものを開く処理。
     ///
-    /// 今の入力の結果がまだなら、届いてから開く。
+    /// 今の入力の結果がまだなら、届いてから開く。検索を始める前なら、待たずに始める。
     /// 索引が変わった後の検索のやり直しは待たずに、表示中の選択をそのまま開く。
     fn open_selected(&self) {
         if self.shown_number.get() != self.number.get() && !self.keeps.get() {
             self.open_when_ready.set(true);
+            if self.waits.get() {
+                self.search();
+            }
             return;
         }
         if let Some(found) = self.selected() {
@@ -1535,6 +1568,11 @@ unsafe extern "system" fn window_proc(
                 bar.undoable.replace(None);
                 bar.keeps.set(false);
                 bar.open_when_ready.set(false);
+                bar.search_later();
+            }
+        }
+        WM_TIMER if wparam.0 == SEARCH_TIMER => {
+            if bar.waits.get() {
                 bar.search();
             }
         }
@@ -1553,7 +1591,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_UPDATED => {
             settings::refresh();
-            if bar.is_visible() && bar.results.borrow().is_empty() {
+            if bar.is_visible() && !bar.waits.get() && bar.results.borrow().is_empty() {
                 bar.search();
             }
         }

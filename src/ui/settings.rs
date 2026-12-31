@@ -10,8 +10,8 @@ use alcedo::engine::{Exclusion, Status};
 use alcedo::google::{self, Choice};
 use alcedo::scope::Rules;
 use alcedo::settings::{
-    CloseAfter, Color, FEWEST_ROWS, Hotkey, LONGEST_INTERVAL, MOST_ROWS, Monitor, Reflect,
-    SHORTEST_INTERVAL, Settings, WIDEST_GAP,
+    CloseAfter, Color, FEWEST_ROWS, Hotkey, LONGEST_DELAY, LONGEST_INTERVAL, MOST_ROWS, Monitor,
+    Reflect, SHORTEST_INTERVAL, Settings, WIDEST_GAP,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::RangeInclusive;
@@ -60,6 +60,7 @@ const CLOSE_AFTER: i32 = 38;
 const CLOSE_ON_BLUR: i32 = 39;
 const MONITOR: i32 = 44;
 const REFLECT: i32 = 45;
+const SEARCH_DELAY: i32 = 46;
 const LABEL: i32 = -1;
 
 const KIND_NAME: usize = 0;
@@ -251,6 +252,7 @@ impl Form {
             form.set_text(OTHER_INTERVAL, &settings.other_interval.to_string());
             form.set_text(VISIBLE_ROWS, &settings.visible_rows.to_string());
             form.set_text(ROW_GAP, &settings.row_gap.to_string());
+            form.set_text(SEARCH_DELAY, &settings.search_delay.to_string());
             form.set_text(HOTKEY, &hotkey_text(settings.hotkey));
             form.offer(REFLECT, &REFLECTS, settings.reflect);
             form.offer(COLOR, &COLORS, settings.color);
@@ -647,12 +649,18 @@ impl Form {
         else {
             return;
         };
+        let delays = 0..=LONGEST_DELAY;
+        let Some(search_delay) = self.number(SEARCH_DELAY, "検索を始めるまでの時間", delays)
+        else {
+            return;
+        };
         let mut settings = Settings {
             reflect,
             local_interval,
             other_interval,
             visible_rows,
             row_gap,
+            search_delay,
             color: self.chosen(COLOR, &COLORS),
             monitor: self.chosen(MONITOR, &MONITORS),
             close_after: self.chosen(CLOSE_AFTER, &CLOSES),
@@ -835,37 +843,49 @@ fn parts() -> Vec<Part> {
         (label, "px", LABEL, 0, 896, 162, 30, 22),
         (
             label,
+            "入力してから検索を始めるまでの時間",
+            LABEL,
+            0,
+            556,
+            198,
+            270,
+            22,
+        ),
+        (edit, "", SEARCH_DELAY, NUMBER, 830, 194, 60, 27),
+        (label, "ms", LABEL, 0, 896, 198, 30, 22),
+        (
+            label,
             "開くキー（欄を選んで押す）",
             LABEL,
             0,
             556,
-            206,
+            242,
             190,
             22,
         ),
-        (edit, "", HOTKEY, KEY, 750, 202, 170, 27),
-        (label, "画面の色", LABEL, 0, 556, 242, 190, 22),
-        (combo, "", COLOR, CHOICE, 750, 238, 170, 160),
-        (label, "検索バーを出すモニタ", LABEL, 0, 556, 278, 190, 22),
-        (combo, "", MONITOR, CHOICE, 750, 274, 170, 160),
+        (edit, "", HOTKEY, KEY, 750, 238, 170, 27),
+        (label, "画面の色", LABEL, 0, 556, 278, 190, 22),
+        (combo, "", COLOR, CHOICE, 750, 274, 170, 160),
+        (label, "検索バーを出すモニタ", LABEL, 0, 556, 314, 190, 22),
+        (combo, "", MONITOR, CHOICE, 750, 310, 170, 160),
         (
             label,
             "結果を操作した後の検索バー",
             LABEL,
             0,
             556,
-            314,
+            350,
             190,
             22,
         ),
-        (combo, "", CLOSE_AFTER, CHOICE, 750, 310, 170, 160),
+        (combo, "", CLOSE_AFTER, CHOICE, 750, 346, 170, 160),
         (
             button,
             "ほかのウィンドウに移ったら検索バーを閉じる(&F)",
             CLOSE_ON_BLUR,
             CHECK,
             556,
-            352,
+            388,
             364,
             26,
         ),
@@ -875,7 +895,7 @@ fn parts() -> Vec<Part> {
             STARTUP,
             CHECK,
             556,
-            384,
+            420,
             364,
             26,
         ),

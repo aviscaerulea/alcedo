@@ -28,6 +28,9 @@ pub const HIGHEST_CPU: i64 = 100;
 /// 結果の隙間に選べる最大の幅（拡大率 100% での画素数）。
 pub const WIDEST_GAP: u32 = 40;
 
+/// 入力してから検索を始めるまでの時間に選べる最長のミリ秒数。
+pub const LONGEST_DELAY: u32 = 1000;
+
 /// C: などの固定ドライブの変更を、索引に反映する方法。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -119,6 +122,8 @@ pub struct Settings {
     pub visible_rows: u32,
     /// 結果の隙間（拡大率 100% での画素数）。
     pub row_gap: u32,
+    /// 最後に入力してから検索を始めるまでの時間（ミリ秒）。
+    pub search_delay: u32,
     /// 画面の配色。
     pub color: Color,
     /// 検索バーを出すモニタ。
@@ -226,6 +231,7 @@ impl Default for Settings {
             close_on_blur: true,
             visible_rows: 10,
             row_gap: 10,
+            search_delay: 100,
             color: Color::default(),
             monitor: Monitor::default(),
             hotkey: Hotkey {
@@ -269,6 +275,7 @@ impl Settings {
         settings.idle_cpu_limit = settings.idle_cpu_limit.clamp(LOWEST_CPU, HIGHEST_CPU);
         settings.visible_rows = settings.visible_rows.clamp(FEWEST_ROWS, MOST_ROWS);
         settings.row_gap = settings.row_gap.min(WIDEST_GAP);
+        settings.search_delay = settings.search_delay.min(LONGEST_DELAY);
         Ok(settings)
     }
 
@@ -371,6 +378,24 @@ mod tests {
         .map(limit);
         fs::remove_file(&path).unwrap();
         assert_eq!(limits, [1, 1, 1, 30, 100]);
+    }
+
+    #[test]
+    fn bar_15_the_delay_starts_at_100_and_stays_in_range() {
+        let path = std::env::temp_dir().join(format!("alcedo-delay-{}.toml", std::process::id()));
+        let delay = |text: &str| {
+            fs::write(&path, text).unwrap();
+            Settings::load(&path).unwrap().search_delay
+        };
+        let delays = [
+            "row_gap = 5",
+            "search_delay = 0",
+            "search_delay = 1000",
+            "search_delay = 1001",
+        ]
+        .map(delay);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(delays, [100, 0, 1000, 1000]);
     }
 
     #[test]
