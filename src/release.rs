@@ -1,4 +1,4 @@
-//! 新しい版があるかの確認。
+//! 最新リリースの版の確認。
 
 use std::ffi::c_void;
 use std::io;
@@ -29,7 +29,7 @@ pub fn watch(address: String, delay: Duration) -> Arc<OnceLock<String>> {
     thread::spawn(move || {
         thread::sleep(delay);
         if let Ok(location) = location(&address)
-            && let Some(version) = newer(&location, CURRENT)
+            && let Some(version) = different(&location, CURRENT)
         {
             let _ = found.set(version);
         }
@@ -40,7 +40,7 @@ pub fn watch(address: String, delay: Duration) -> Arc<OnceLock<String>> {
 /// 版を示すメニューの項目の文字列。
 pub fn title(latest: Option<&str>) -> String {
     match latest {
-        Some(latest) => format!("alcedo v{CURRENT}（v{latest} に更新できます）"),
+        Some(latest) => format!("alcedo v{CURRENT}（最新リリースは v{latest}）"),
         None => format!("alcedo v{CURRENT}"),
     }
 }
@@ -54,7 +54,7 @@ pub fn page(latest: Option<&str>) -> &'static str {
 }
 
 /// 転送先の URL が示す版のうち、`current` と違うもの。
-fn newer(location: &str, current: &str) -> Option<String> {
+fn different(location: &str, current: &str) -> Option<String> {
     let (_, version) = location.rsplit_once("/tag/v")?;
     let is_version = version.starts_with(|c: char| c.is_ascii_digit())
         && version
@@ -176,22 +176,25 @@ mod tests {
 
     #[test]
     fn set_14_only_a_different_version_is_shown() {
-        let newer = |location: &str| newer(location, "1.0.0");
+        let different = |location: &str| different(location, "1.0.0");
         let page = "https://example.test/me/alcedo/releases";
         assert_eq!(
-            newer(&format!("{page}/tag/v1.1.0")).as_deref(),
+            different(&format!("{page}/tag/v1.1.0")).as_deref(),
             Some("1.1.0")
         );
         assert_eq!(
-            newer(&format!("{page}/tag/v0.9.0")).as_deref(),
+            different(&format!("{page}/tag/v0.9.0")).as_deref(),
             Some("0.9.0")
         );
-        assert_eq!(newer(&format!("{page}/tag/v1.0.0")), None);
-        assert_eq!(newer(&format!("{page}/tag/v")), None);
-        assert_eq!(newer(&format!("{page}/tag/v1.1.0 &x")), None);
-        assert_eq!(newer(page), None);
+        assert_eq!(different(&format!("{page}/tag/v1.0.0")), None);
+        assert_eq!(different(&format!("{page}/tag/v")), None);
+        assert_eq!(different(&format!("{page}/tag/v1.1.0 &x")), None);
+        assert_eq!(different(page), None);
         assert_eq!(title(None), format!("alcedo v{CURRENT}"));
-        assert!(title(Some("9.9.9")).contains("v9.9.9"));
+        assert_eq!(
+            title(Some("0.9.0")),
+            format!("alcedo v{CURRENT}（最新リリースは v0.9.0）")
+        );
     }
 
     #[test]

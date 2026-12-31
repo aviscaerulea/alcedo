@@ -684,7 +684,7 @@ def scene_detect():
 
 
 def scene_release():
-    """SET-14：新しい版の表示"""
+    """SET-14：最新リリースの版の表示"""
     asked = []
 
     class GitHub(BaseHTTPRequestHandler):
@@ -706,7 +706,7 @@ def scene_release():
     app = App().ready()
     assert until(lambda: asked), "SET-14: 最新の版を調べない"
     time.sleep(0.5)
-    expected = f"alcedo v{VERSION}（v99.0.1 に更新できます）(&V)"
+    expected = f"alcedo v{VERSION}（最新リリースは v99.0.1）(&V)"
     assert (top := app.version()) == expected, f"SET-14: 最新の版が出ない：{top}"
     app.choose("Q")
     assert app.exited() and asked == ["/latest"], f"SET-14: 問い合わせが 1 回でない：{asked}"
@@ -797,7 +797,8 @@ def run_scene(letter, name, own_name, folder):
     KEY = 0x7C + 90 - ord(letter)
     TOP = f"{DRIVE}\\files"
     subprocess.run(["subst", DRIVE, str(work / "drive")], check=True)
-    os.environ |= {"ALCEDO_NAME": NAME, "ALCEDO_DATA_DIR": str(DATA), "ALCEDO_RELEASES": "", "ALCEDO_RELEASES_DELAY": "0"}
+    # 空の値は Windows が環境変数ごと消し、本物の GitHub に問い合わせるため、URL でない値で問い合わせを止める。
+    os.environ |= {"ALCEDO_NAME": NAME, "ALCEDO_DATA_DIR": str(DATA), "ALCEDO_RELEASES": "none", "ALCEDO_RELEASES_DELAY": "0"}
     DESKTOP_HANDLE, DESKTOP = isolate(name == "copy")
     job = kernel.CreateJobObjectW(None, None)
     limits = C.create_string_buffer(144)

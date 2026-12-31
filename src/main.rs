@@ -153,7 +153,7 @@ fn tell_running(window: HWND, quit: bool) -> windows::core::Result<()> {
     Ok(())
 }
 
-/// 新しい版の確認の開始。
+/// 最新リリースの版の確認の開始。
 ///
 /// 環境変数で、問い合わせ先（空なら調べない）と、待つ秒数を替えられる。
 fn watch_releases() -> Arc<OnceLock<String>> {
