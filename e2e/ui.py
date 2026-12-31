@@ -467,6 +467,14 @@ def scene_open():
     assert until((DATA / "history.toml").exists), "FND-3: 履歴を保存していない"
     app.show()
     app.finds("alcedomark", ["alcedomark-b.vbs", "alcedomark-a.vbs"])
+    height = user.SendMessageW(app.list, LB_GETITEMHEIGHT, 0, None)
+    place = height + height // 2 << 16 | 20
+    user.PostMessageW(app.list, WM_LBUTTONDOWN, 0, place)
+    app.finds("alcedomark-b", ["alcedomark-b.vbs"])
+    user.PostMessageW(app.list, WM_LBUTTONUP, 0, place)
+    assert until((FILES / "alcedomark-a.vbs.opened").exists), "BAR-4: 押した後に結果が変わると、押したものと別のものを開く"
+    assert until(lambda: not app.visible())
+    app.show()
     app.type("メモ帳")
     if until(lambda: "メモ帳" in list_items(app.list), 3):
         assert list_items(app.list)[0] == "メモ帳", "FND-3: アプリが上に並ばない"

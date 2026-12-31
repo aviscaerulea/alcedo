@@ -107,6 +107,7 @@ pub struct Bar {
     number: Cell<u64>,
     shown_number: Cell<u64>,
     open_when_ready: Cell<bool>,
+    pressed: RefCell<Option<Found>>,
     results: RefCell<Vec<Found>>,
     note: RefCell<Option<String>>,
     undoable: RefCell<Option<Exclusion>>,
@@ -230,6 +231,7 @@ impl Bar {
                 number: Cell::new(0),
                 shown_number: Cell::new(0),
                 open_when_ready: Cell::new(false),
+                pressed: RefCell::default(),
                 results: RefCell::default(),
                 note: RefCell::default(),
                 undoable: RefCell::new(None),
@@ -458,6 +460,7 @@ impl Bar {
         self.engine.forget_undo();
         self.undoable.replace(None);
         self.open_when_ready.set(false);
+        self.pressed.replace(None);
         self.note.replace(None);
         // SAFETY: 自分の子ウィンドウと、定数の文字列だけを渡す。
         let _ = unsafe { SetWindowTextW(self.edit, w!("")) };
@@ -770,6 +773,20 @@ impl Bar {
         }
         if let Some(found) = self.selected() {
             self.open(found);
+        }
+    }
+
+    /// 一覧の `at` にある行の選択。行があったとき `true` を返す。
+    fn select_at(&self, at: LPARAM) -> bool {
+        // SAFETY: 自分の子ウィンドウだけを渡す。
+        unsafe {
+            let row = SendMessageW(self.list, LB_ITEMFROMPOINT, None, Some(at)).0;
+            let is_row = row >> 16 == 0;
+            if is_row {
+                let row = WPARAM(low(row) as usize);
+                SendMessageW(self.list, LB_SETCURSEL, Some(row), None);
+            }
+            is_row
         }
     }
 
@@ -1658,18 +1675,20 @@ unsafe extern "system" fn list_proc(
     // SAFETY: 値は `Bar::create` が渡した、終了まで有効な参照である。
     let bar = unsafe { &*(bar as *const Bar) };
     match message {
-        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
-            // SAFETY: 自分の子ウィンドウだけを渡す。
-            unsafe {
-                let row = SendMessageW(window, LB_ITEMFROMPOINT, None, Some(lparam)).0;
-                if row >> 16 == 0 {
-                    SendMessageW(window, LB_SETCURSEL, Some(WPARAM(low(row) as usize)), None);
-                }
-            }
+        WM_LBUTTONDOWN => {
+            let pressed = bar.select_at(lparam).then(|| bar.selected()).flatten();
+            bar.pressed.replace(pressed);
             LRESULT(0)
         }
+        WM_RBUTTONDOWN => {
+            bar.select_at(lparam);
+            LRESULT(0)
+        }
+        // 離すまでの間に一覧が変わっても、押したときの結果を開く。
         WM_LBUTTONUP => {
-            bar.open_selected();
+            if let Some(found) = bar.pressed.take() {
+                bar.open(found);
+            }
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => LRESULT(0),
