@@ -569,17 +569,13 @@ impl Engine {
     /// 更新の途中のときは、更新した索引にも反映する。
     /// 検索を待たせないように、時間のかかる処理は状態を占有せずに行う。
     pub fn change(&self, change: &Change, at: Instant) {
-        for drive in &mut self.lock().drives {
-            if starts_with_drive(change.from(), &drive.name) {
-                drive.edits.push((change.clone(), at));
-            }
-        }
         self.edit(change, at);
     }
 
     /// 索引への、削除と改名の取り込み。
     ///
     /// 同じパスに後から作ったものを消さないように、索引が既に含む時刻の変更は取り込まない。
+    /// 後で差し替わった索引に反映し直せるように、今の索引にないパスの変更も `edits` に残す。
     fn edit(&self, change: &Change, at: Instant) {
         let find = |state: &State| {
             let mut drives = state.drives.iter();
@@ -597,11 +593,8 @@ impl Engine {
                 let known = state.history.paths_in(&drive.name);
                 (drive.name.clone(), drive.index.clone(), rules, known)
             };
-            let Some(index) = edit(&before, &Scope::new(&rules), &name, change) else {
-                return;
-            };
-            let opened = places(&index, &known);
-            let index = Arc::new(index);
+            let edited = edit(&before, &Scope::new(&rules), &name, change)
+                .map(|index| (places(&index, &known), Arc::new(index)));
             let mut state = self.lock();
             let Some(place) = find(&state) else { return };
             let State {
@@ -610,7 +603,10 @@ impl Engine {
             let drive = &mut drives[place];
             let is_read = drive.read.is_some_and(|read| at < read);
             if !is_read && Arc::ptr_eq(&drive.index, &before) {
-                drive.use_index(index, &known, opened, history);
+                if let Some((opened, index)) = edited {
+                    drive.use_index(index, &known, opened, history);
+                }
+                drive.edits.push((change.clone(), at));
                 return;
             }
         }
@@ -1273,6 +1269,18 @@ mod tests {
         engine.catch_up("D:");
         assert_eq!(names(&engine, "report final"), expected);
         assert_eq!(names(&engine, "bak"), ["c.bak"]);
+    }
+
+    #[test]
+    fn act_7_a_removal_applied_after_an_update_started_survives_it() {
+        let (engine, _place) = engine("late-edit");
+        let rules = engine.settings().rules;
+        let read_before = (*engine.lock().drives[0].index).clone();
+        engine.edit(&Change::Removed("D:\\c.bak".into()), Instant::now());
+        assert_eq!(names(&engine, "bak").len(), 2);
+        engine.commit("D:", read_before, true, &rules, |_, _| ());
+        engine.catch_up("D:");
+        assert_eq!(names(&engine, "bak").len(), 2);
     }
 
     #[test]
