@@ -680,6 +680,7 @@ impl Engine {
     /// `is_new` は、`index` が読み直したものかどうかとする。
     /// 読み直していない間に対象が増える指定へ変わった場合は、増えたものを消さないように、今の索引を保つ。
     /// `record` は、索引に合わせたドライブの状態の書き換えとし、今の指定を渡す。
+    /// 戻り値は、途中の削除と改名の反映し直しが要るかで、今の索引を保つかドライブがなければ `false` とする。
     /// 間に除外の取り消しが入ると索引と状態が食い違うため、索引の差し替えと同じ占有の中で呼ぶ。
     /// 検索を待たせないように、時間のかかる処理は状態を占有せずに行う。
     pub(crate) fn commit(
@@ -689,7 +690,7 @@ impl Engine {
         is_new: bool,
         rules: &Rules,
         record: impl FnOnce(&mut Drive, &Rules),
-    ) {
+    ) -> bool {
         let index = index.into();
         loop {
             let (current, known) = {
@@ -701,12 +702,12 @@ impl Engine {
                     ..
                 } = &mut *state;
                 let Some(drive) = drives.iter_mut().find(|d| d.name == name) else {
-                    return;
+                    return false;
                 };
                 let is_widened = !is_new && widens(rules, &settings.rules);
                 if is_widened || Arc::ptr_eq(&drive.index, &index) {
                     record(drive, &settings.rules);
-                    return;
+                    return !is_widened;
                 }
                 (settings.rules.clone(), history.paths_in(name))
             };
@@ -725,12 +726,12 @@ impl Engine {
                 ..
             } = &mut *state;
             let Some(drive) = drives.iter_mut().find(|d| d.name == name) else {
-                return;
+                return false;
             };
             if settings.rules == current {
                 drive.use_index(narrowed, &known, opened, history);
                 record(drive, &current);
-                return;
+                return true;
             }
         }
     }
