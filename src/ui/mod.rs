@@ -5,6 +5,7 @@ pub mod dress;
 pub mod google;
 pub mod icons;
 pub mod menu;
+pub mod roots;
 pub mod settings;
 pub mod shell;
 pub mod startup;

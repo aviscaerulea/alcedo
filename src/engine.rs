@@ -9,7 +9,7 @@ use crate::normalize::normalize;
 use crate::protocol::Position;
 use crate::scope::{self, Folder, Rules, Scope, extension, matches_name};
 use crate::search::{Query, search};
-use crate::settings::Settings;
+use crate::settings::{Reflect, Settings};
 use crate::store::{self, Saved};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::collections::{HashMap, HashSet};
@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// 検索に並列で使うスレッドの数。
 const THREADS: usize = 4;
@@ -101,8 +101,12 @@ pub(crate) struct Drive {
     pub(crate) due: bool,
     pub(crate) places: Vec<String>,
     pub(crate) edits: Vec<Change>,
-    pub(crate) checked: u64,
-    opened: Vec<(String, u32)>,
+    pub(crate) checked: Option<Instant>,
+    pub(crate) fixed: bool,
+    pub(crate) asked: u64,
+    pub(crate) served: u64,
+    pub(crate) cost: Duration,
+    pub(crate) opened: Vec<(String, u32)>,
 }
 
 /// 直前の除外の取り消しに要る情報。
@@ -116,6 +120,7 @@ struct Undo {
 pub(crate) struct State {
     pub(crate) settings: Settings,
     pub(crate) drives: Vec<Drive>,
+    pub(crate) shown: bool,
     apps: Arc<Vec<App>>,
     history: History,
     undo: Option<Undo>,
@@ -143,21 +148,30 @@ impl Engine {
             Settings::initial(google::find().as_deref(), home.as_deref())
         };
         let history = History::load(&folder.join("history.toml"));
+        let mut is_current = true;
         let drives = drive_names(&settings.rules)
             .into_iter()
             .map(|name| {
-                let saved =
-                    store::load(&index_path(folder, &name), &settings.rules).unwrap_or_default();
-                Drive::new(name, saved, &history)
+                let saved = store::load(&index_path(folder, &name), &settings.rules);
+                let wants_full = saved.as_ref().is_some_and(|saved| !saved.current);
+                is_current &= !wants_full;
+                Drive {
+                    wants_full,
+                    ..Drive::new(name, saved.unwrap_or_default(), &history)
+                }
             })
             .collect();
-        let state = State {
+        let mut state = State {
             settings,
             drives,
+            shown: false,
             apps: Arc::default(),
             history,
             undo: None,
         };
+        if !is_current {
+            state.narrow();
+        }
         Ok(Engine {
             folder: folder.to_owned(),
             state: Mutex::new(state),
@@ -382,18 +396,24 @@ impl Engine {
         };
         settings.save(&self.settings_path())?;
         state.settings = settings;
-        let untouched = state.drives.len() == undo.after.len()
-            && state
-                .drives
-                .iter()
-                .zip(&undo.after)
-                .all(|(d, after)| Arc::ptr_eq(&d.index, after));
-        if untouched {
-            state.drives = undo.before;
-        } else {
-            state.want_full();
-            self.wake.notify_all();
+        let detects = state.detects();
+        let before = undo.before.into_iter().zip(undo.after);
+        for (drive, (before, after)) in state.drives.iter_mut().zip(before) {
+            let is_followed = detects
+                && drive.fixed
+                && !before.wants_full
+                && before.position != Position::default();
+            if is_followed || Arc::ptr_eq(&drive.index, &after) {
+                drive.index = before.index;
+                drive.position = before.position;
+                drive.opened = before.opened;
+                drive.due |= is_followed;
+            } else {
+                drive.wants_full = true;
+                drive.due = true;
+            }
         }
+        self.wake.notify_all();
         Ok(true)
     }
 
@@ -466,6 +486,60 @@ impl Engine {
         self.wake.notify_all();
     }
 
+    /// 検索バーを開いたか閉じたかの記録。
+    ///
+    /// 開いたとき、検知した変更の取り込みをすぐに始める。
+    pub fn set_shown(&self, shown: bool) {
+        let mut state = self.lock();
+        state.shown = shown;
+        if shown {
+            state.ask();
+            self.wake.notify_all();
+        }
+    }
+
+    /// 検知した変更の取り込みの依頼と、終わるまでの待機。
+    ///
+    /// `limit` を過ぎた場合は、取り込みを待たずに戻る。
+    pub fn catch_up_within(&self, limit: Duration) {
+        let start = Instant::now();
+        let mut state = self.lock();
+        let asked = state.ask();
+        self.wake.notify_all();
+        let is_waiting = |state: &State| {
+            asked.iter().any(|(name, asked)| {
+                let mut drives = state.drives.iter();
+                drives.any(|d| d.name == *name && d.served < *asked && d.error.is_none())
+            })
+        };
+        while is_waiting(&state) {
+            let Some(left) = limit.checked_sub(start.elapsed()) else {
+                return;
+            };
+            state = self.wait(state, left);
+        }
+    }
+
+    /// 取り込みの依頼に応えたことの記録。`drives` は、更新を始めたときの状態とする。
+    pub(crate) fn serve(&self, drives: &[Drive]) {
+        let mut state = self.lock();
+        for done in drives {
+            if let Some(drive) = state.drives.iter_mut().find(|d| d.name == done.name) {
+                drive.served = drive.served.max(done.asked);
+            }
+        }
+        self.wake.notify_all();
+    }
+
+    /// 更新を始めたときから、索引が変わったかの判定。
+    pub(crate) fn has_changed(&self, drives: &[Drive]) -> bool {
+        let state = self.lock();
+        drives.iter().any(|before| {
+            let mut now = state.drives.iter();
+            now.any(|now| now.name == before.name && !Arc::ptr_eq(&now.index, &before.index))
+        })
+    }
+
     /// パスが検索の対象に入るかの判定。
     pub fn covers(&self, path: &str) -> bool {
         let rules = self.lock().settings.rules.clone();
@@ -532,9 +606,12 @@ impl Engine {
             .collect()
     }
 
-    /// アプリの一覧の差し替え。
-    pub fn set_apps(&self, apps: Vec<App>) {
-        self.lock().apps = Arc::new(apps);
+    /// アプリの一覧の差し替え。前の一覧と違うとき `true` を返す。
+    pub fn set_apps(&self, apps: Vec<App>) -> bool {
+        let mut state = self.lock();
+        let is_new = *state.apps != apps;
+        state.apps = Arc::new(apps);
+        is_new
     }
 
     /// 索引の保存。
@@ -607,7 +684,7 @@ impl Engine {
     pub(crate) fn wait<'a>(
         &self,
         state: MutexGuard<'a, State>,
-        limit: std::time::Duration,
+        limit: Duration,
     ) -> MutexGuard<'a, State> {
         self.wake
             .wait_timeout(state, limit)
@@ -630,7 +707,11 @@ impl Drive {
             due: true,
             places: Vec::new(),
             edits: Vec::new(),
-            checked: 0,
+            checked: None,
+            fixed: false,
+            asked: 0,
+            served: 0,
+            cost: Duration::ZERO,
             index: Arc::default(),
             position: saved.position,
             updated: saved.updated,
@@ -687,6 +768,26 @@ impl State {
         });
     }
 
+    /// 固定ドライブの変更を検知する設定かの判定。
+    pub(crate) fn detects(&self) -> bool {
+        self.settings.reflect == Reflect::Detect
+    }
+
+    /// 検知した変更の、急ぎの取り込みの依頼。依頼したドライブと、依頼の番号を返す。
+    fn ask(&mut self) -> Vec<(String, u64)> {
+        if !self.detects() {
+            return Vec::new();
+        }
+        let drives = self.drives.iter_mut();
+        drives
+            .filter(|drive| drive.fixed && drive.error.is_none())
+            .map(|drive| {
+                drive.asked += 1;
+                (drive.name.clone(), drive.asked)
+            })
+            .collect()
+    }
+
     /// すべてのドライブの、全件の読み直しの予約。
     fn want_full(&mut self) {
         for drive in &mut self.drives {
@@ -707,7 +808,7 @@ fn found(index: &Index, id: u32) -> Found {
 /// 検索する場所に出てくるドライブ名。
 fn drive_names(rules: &Rules) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for root in &rules.roots {
+    for root in rules.active_roots() {
         if let Some(name) = root
             .get(..2)
             .filter(|n| n.as_bytes()[0].is_ascii_alphabetic() && n.ends_with(':'))
@@ -724,7 +825,8 @@ fn drive_names(rules: &Rules) -> Vec<String> {
 /// 指定の変更で、対象が増えうるかの判定。
 pub(crate) fn widens(old: &Rules, new: &Rules) -> bool {
     let missing = |from: &[String], to: &[String]| from.iter().any(|text| !to.contains(text));
-    missing(&new.roots, &old.roots)
+    let roots = new.active_roots();
+    roots.iter().any(|root| !old.roots.contains(root))
         || missing(&old.folder_names, &new.folder_names)
         || missing(&old.folder_paths, &new.folder_paths)
         || missing(&old.extensions, &new.extensions)
@@ -942,6 +1044,78 @@ mod tests {
         assert!(names(&engine, "bak").is_empty());
         assert!(engine.undo_exclusion().unwrap());
         assert!(engine.lock().drives[0].wants_full);
+    }
+
+    #[test]
+    fn exc_4_undo_restores_a_followed_drive_after_an_update() {
+        let (engine, _place) = engine("followed-undo");
+        let position = Position {
+            journal: 1,
+            next: 10,
+        };
+        {
+            let drive = &mut engine.lock().drives[0];
+            (drive.fixed, drive.position, drive.due) = (true, position, false);
+        }
+        let rules = engine.settings().rules;
+        let index = (*engine.lock().drives[0].index).clone();
+        engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
+        engine.commit("D:", index, &rules);
+        engine.lock().drives[0].position.next = 20;
+        assert!(engine.undo_exclusion().unwrap());
+        assert_eq!(names(&engine, "bak").len(), 3);
+        let state = engine.lock();
+        let drive = &state.drives[0];
+        assert_eq!(drive.position, position);
+        assert_eq!((drive.wants_full, drive.due), (false, true));
+    }
+
+    #[test]
+    fn exc_9_an_exclusion_added_during_an_update_stays() {
+        let (engine, _place) = engine("exclude-during");
+        let rules = engine.settings().rules;
+        let read_before = (*engine.lock().drives[0].index).clone();
+        let mut settings = engine.settings();
+        settings.rules.extensions.push("bak".into());
+        engine.apply(settings).unwrap();
+        assert!(names(&engine, "bak").is_empty());
+        engine.commit("D:", read_before, &rules);
+        assert!(names(&engine, "bak").is_empty());
+        assert_eq!(names(&engine, "old report"), ["old-report.txt"]);
+    }
+
+    #[test]
+    fn exc_10_an_index_saved_with_other_rules_is_narrowed_and_read_again() {
+        let (engine, place) = engine("stale");
+        engine.lock().drives[0].updated = 1;
+        engine.save().unwrap();
+        let wants_full = |engine: &Engine| engine.lock().drives[0].wants_full;
+        assert!(!wants_full(&Engine::open(&place.0).unwrap()));
+        let mut settings = engine.settings();
+        settings.rules.extensions.push("bak".into());
+        settings.save(&place.0.join("settings.toml")).unwrap();
+        let again = Engine::open(&place.0).unwrap();
+        assert!(names(&again, "bak").is_empty());
+        assert!(names(&again, "report").contains(&"old-report.txt".to_owned()));
+        assert!(wants_full(&again));
+    }
+
+    #[test]
+    fn set_10_a_drive_with_only_idle_places_is_not_read() {
+        let (engine, _place) = engine("idle");
+        let mut settings = engine.settings();
+        settings.rules.roots = vec!["D:\\".into(), "D:\\log".into(), "E:\\out".into()];
+        settings.rules.folder_names = vec!["out".into()];
+        engine.apply(settings.clone()).unwrap();
+        let drives = |engine: &Engine| -> Vec<String> {
+            engine.status().into_iter().map(|s| s.drive).collect()
+        };
+        assert_eq!(drives(&engine), ["D:"]);
+        assert!(!engine.lock().drives[0].wants_full);
+        assert_eq!(engine.settings(), settings);
+        settings.rules.folder_names.clear();
+        engine.apply(settings).unwrap();
+        assert_eq!(drives(&engine), ["D:", "E:"]);
     }
 
     #[test]

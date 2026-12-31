@@ -19,8 +19,25 @@ pub const FEWEST_ROWS: u32 = 3;
 /// 一度に見せる結果に選べる最大の件数。
 pub const MOST_ROWS: u32 = 30;
 
+/// 検索バーを閉じている間の CPU の上限に選べる最小の割合（%）。
+pub const LOWEST_CPU: i64 = 1;
+
+/// 検索バーを閉じている間の CPU の上限に選べる最大の割合（%）。
+pub const HIGHEST_CPU: i64 = 100;
+
 /// 結果の隙間に選べる最大の幅（拡大率 100% での画素数）。
 pub const WIDEST_GAP: u32 = 40;
+
+/// C: などの固定ドライブの変更を、索引に反映する方法。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reflect {
+    /// 変更を検知して、まとめて反映する。
+    #[default]
+    Detect,
+    /// 一定の間隔で反映する。
+    Interval,
+}
 
 /// 検索バーを閉じる操作。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,13 +103,17 @@ impl Monitor {
 pub struct Settings {
     /// 検索する場所と除外するもの。
     pub rules: Rules,
+    /// C: などの固定ドライブの変更を反映する方法。
+    pub reflect: Reflect,
+    /// 変更の検知に使う CPU の平均の上限（PC 全体に対する %）。
+    pub idle_cpu_limit: i64,
     /// C: などの固定ドライブの索引を更新する間隔（分）。
     pub local_interval: u32,
     /// Google ドライブなど、ほかのドライブの索引を更新する間隔（分）。
     pub other_interval: u32,
     /// 検索バーを閉じる操作。
     pub close_after: CloseAfter,
-    /// ほかの窓へ移ったときに検索バーを閉じるかどうか。
+    /// ほかのウィンドウへ移ったときに検索バーを閉じるかどうか。
     pub close_on_blur: bool,
     /// スクロールせずに見せる結果の件数。
     pub visible_rows: u32,
@@ -197,6 +218,8 @@ impl Default for Settings {
                     "*.css.map",
                 ]),
             },
+            reflect: Reflect::default(),
+            idle_cpu_limit: LOWEST_CPU,
             local_interval: 20,
             other_interval: 60,
             close_after: CloseAfter::default(),
@@ -243,6 +266,7 @@ impl Settings {
         for interval in [&mut settings.local_interval, &mut settings.other_interval] {
             *interval = (*interval).clamp(SHORTEST_INTERVAL, LONGEST_INTERVAL);
         }
+        settings.idle_cpu_limit = settings.idle_cpu_limit.clamp(LOWEST_CPU, HIGHEST_CPU);
         settings.visible_rows = settings.visible_rows.clamp(FEWEST_ROWS, MOST_ROWS);
         settings.row_gap = settings.row_gap.min(WIDEST_GAP);
         Ok(settings)
@@ -322,6 +346,38 @@ mod tests {
         assert_eq!(closes(CloseAfter::Any), [true, true]);
         assert_eq!(closes(CloseAfter::Open), [true, false]);
         assert_eq!(closes(CloseAfter::Never), [false, false]);
+    }
+
+    #[test]
+    fn set_13_the_cpu_limit_stays_in_range() {
+        let path = std::env::temp_dir().join(format!("alcedo-cpu-{}.toml", std::process::id()));
+        let limit = |text: &str| {
+            fs::write(&path, text).unwrap();
+            Settings::load(&path).unwrap().idle_cpu_limit
+        };
+        let limits = [
+            "",
+            "idle_cpu_limit = -1",
+            "idle_cpu_limit = 0",
+            "idle_cpu_limit = 30",
+            "idle_cpu_limit = 101",
+        ]
+        .map(limit);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(limits, [1, 1, 1, 30, 100]);
+    }
+
+    #[test]
+    fn idx_12_the_way_to_reflect_changes_is_saved() {
+        let path = std::env::temp_dir().join(format!("alcedo-reflect-{}.toml", std::process::id()));
+        fs::write(&path, "local_interval = 5").unwrap();
+        let mut settings = Settings::load(&path).unwrap();
+        let older = settings.reflect;
+        settings.reflect = Reflect::Interval;
+        settings.save(&path).unwrap();
+        let chosen = Settings::load(&path).unwrap().reflect;
+        fs::remove_file(&path).unwrap();
+        assert_eq!((older, chosen), (Reflect::Detect, Reflect::Interval));
     }
 
     #[test]

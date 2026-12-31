@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
+use std::ops::Range;
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,7 +24,7 @@ const JOURNAL_BYTES: usize = 1 << 20;
 const JOURNAL_MAXIMUM: u64 = 64 << 20;
 const JOURNAL_GROWTH: u64 = 8 << 20;
 const UNWRITTEN_PERIOD: Duration = Duration::from_secs(600);
-const CHANGES_LIMIT: usize = 200_000;
+pub(crate) const CHANGES_LIMIT: usize = 200_000;
 
 /// 開いた NTFS のドライブ。
 struct Volume {
@@ -367,51 +368,21 @@ impl Volume {
             .unwrap_or_default()
             .as_secs() as u32;
         let mut touched = Touched::new();
-        let mut buffer = vec![0u8; JOURNAL_BYTES];
-        let mut input = READ_USN_JOURNAL_DATA_V0 {
-            StartUsn: from,
-            ReasonMask: u32::MAX,
-            UsnJournalID: journal,
-            ..Default::default()
-        };
-        loop {
-            let size = match control(&self.file, FSCTL_READ_USN_JOURNAL, &input, &mut buffer) {
-                Ok(size) => size,
-                Err(e) if is_error(&e, ERROR_HANDLE_EOF.0) => {
-                    return Ok(Some((input.StartUsn, touched)));
-                }
-                Err(e)
-                    if is_error(&e, ERROR_JOURNAL_ENTRY_DELETED.0)
-                        || is_error(&e, ERROR_INVALID_PARAMETER.0) =>
-                {
-                    return Ok(None);
-                }
-                Err(e) => return Err(e),
-            };
-            let bytes = &buffer[..size];
-            let Some(next) = bytes.first_chunk::<8>().map(|b| i64::from_le_bytes(*b)) else {
-                return Ok(Some((input.StartUsn, touched)));
-            };
-            let mut at = 8;
-            while let Some(head) = bytes.get(at..at + size_of::<USN_RECORD_V2>()) {
-                // SAFETY: 範囲は確かめてあり、USN_RECORD_V2 はどのビット列でも正しい値になる。
-                let record = unsafe { head.as_ptr().cast::<USN_RECORD_V2>().read_unaligned() };
-                if record.RecordLength == 0 {
-                    break;
-                }
+        let next = visit(
+            &self.file,
+            FSCTL_READ_USN_JOURNAL,
+            journal,
+            from..i64::MAX,
+            |record| {
                 if mft::unix_seconds(record.TimeStamp as u64) >= after {
                     let created = record.Reason & USN_REASON_FILE_CREATE != 0;
                     *touched
                         .entry(record.FileReferenceNumber as u32)
                         .or_default() |= created;
                 }
-                at += record.RecordLength as usize;
-            }
-            if next == input.StartUsn {
-                return Ok(Some((next, touched)));
-            }
-            input.StartUsn = next;
-        }
+            },
+        )?;
+        Ok(next.map(|next| (next, touched)))
     }
 
     /// 変更のあったレコードの、今の内容の読み取り。
@@ -428,10 +399,67 @@ impl Volume {
     }
 }
 
+/// 変更履歴の記録の、指定の範囲の読み取り。
+///
+/// 範囲の終わりを過ぎるか、履歴の末尾に達するまで読む。
+/// 次に読む位置を返し、範囲の始まりが履歴から消えている場合は `None` を返す。
+/// `code` は、変更履歴を読む制御命令とする。
+pub(crate) fn visit(
+    file: &File,
+    code: u32,
+    journal: u64,
+    range: Range<i64>,
+    mut each: impl FnMut(&USN_RECORD_V2),
+) -> io::Result<Option<i64>> {
+    let mut buffer = vec![0u8; JOURNAL_BYTES];
+    let mut input = READ_USN_JOURNAL_DATA_V0 {
+        StartUsn: range.start,
+        ReasonMask: u32::MAX,
+        UsnJournalID: journal,
+        ..Default::default()
+    };
+    loop {
+        let size = match control(file, code, &input, &mut buffer) {
+            Ok(size) => size,
+            Err(e) if is_error(&e, ERROR_HANDLE_EOF.0) => return Ok(Some(input.StartUsn)),
+            Err(e)
+                if is_error(&e, ERROR_JOURNAL_ENTRY_DELETED.0)
+                    || is_error(&e, ERROR_INVALID_PARAMETER.0) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        let bytes = &buffer[..size];
+        let Some(next) = bytes.first_chunk::<8>().map(|b| i64::from_le_bytes(*b)) else {
+            return Ok(Some(input.StartUsn));
+        };
+        let mut at = 8;
+        while let Some(head) = bytes.get(at..at + size_of::<USN_RECORD_V2>()) {
+            // SAFETY: 範囲は確かめてあり、USN_RECORD_V2 はどのビット列でも正しい値になる。
+            let record = unsafe { head.as_ptr().cast::<USN_RECORD_V2>().read_unaligned() };
+            if record.RecordLength == 0 {
+                break;
+            }
+            each(&record);
+            at += record.RecordLength as usize;
+        }
+        if next == input.StartUsn || next >= range.end {
+            return Ok(Some(next));
+        }
+        input.StartUsn = next;
+    }
+}
+
 /// ドライブへの制御命令の実行。
 ///
 /// `output` に書かれたバイト数を返す。
-fn control<I>(file: &File, code: u32, input: &I, output: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn control<I>(
+    file: &File,
+    code: u32,
+    input: &I,
+    output: &mut [u8],
+) -> io::Result<usize> {
     let mut written = 0;
     let input_size = size_of::<I>() as u32;
     // SAFETY: 入力と出力のポインタは、渡した長さの分だけ呼び出しの間ずっと有効である。
@@ -452,7 +480,7 @@ fn control<I>(file: &File, code: u32, input: &I, output: &mut [u8]) -> io::Resul
 }
 
 /// 構造体の、バイト列としての参照。
-fn as_bytes_mut<T: Copy>(value: &mut T) -> &mut [u8] {
+pub(crate) fn as_bytes_mut<T: Copy>(value: &mut T) -> &mut [u8] {
     // SAFETY: 呼び出し元は、どのビット列でも正しい値になる Windows の構造体だけを渡す。
     unsafe {
         std::slice::from_raw_parts_mut(std::ptr::from_mut(value).cast::<u8>(), size_of::<T>())
@@ -473,6 +501,6 @@ fn read_exact_at(file: &File, mut bytes: &mut [u8], mut at: u64) -> io::Result<(
 }
 
 /// Windows のエラー番号の判定。
-fn is_error(error: &io::Error, code: u32) -> bool {
+pub(crate) fn is_error(error: &io::Error, code: u32) -> bool {
     error.raw_os_error() == Some(code as i32)
 }

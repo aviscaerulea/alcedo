@@ -18,6 +18,8 @@ pub struct Saved {
     pub position: Position,
     /// 作った日時（1970 年からの秒数）。
     pub updated: u64,
+    /// 今の検索の指定で作ったものかどうか。
+    pub current: bool,
 }
 
 /// 索引の保存。
@@ -68,7 +70,8 @@ pub fn save(
 
 /// 保存した索引の読み込み。
 ///
-/// ファイルがない、壊れている、または保存した後に検索の指定が変わった場合は `None` を返す。
+/// ファイルがないか、壊れている場合は `None` を返す。
+/// 保存した後に検索の指定が変わった場合は、`current` を `false` にして返す。
 pub fn load(path: &Path, rules: &Rules) -> Option<Saved> {
     let file = File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
@@ -76,9 +79,10 @@ pub fn load(path: &Path, rules: &Rules) -> Option<Saved> {
         inner: BufReader::with_capacity(1 << 20, file),
         sum: 0,
     };
-    if &from.take::<8>()? != MAGIC || from.take::<8>()? != fingerprint(rules).to_le_bytes() {
+    if &from.take::<8>()? != MAGIC {
         return None;
     }
+    let current = from.take::<8>()? == fingerprint(rules).to_le_bytes();
     let position = Position {
         journal: u64::from_le_bytes(from.take()?),
         next: i64::from_le_bytes(from.take()?),
@@ -111,18 +115,22 @@ pub fn load(path: &Path, rules: &Rules) -> Option<Saved> {
         index,
         position,
         updated,
+        current,
     })
 }
 
 /// 検索の指定を見分ける値。
 fn fingerprint(rules: &Rules) -> u64 {
+    fn all(list: &[String]) -> Vec<&String> {
+        list.iter().collect()
+    }
     let mut sum = 0;
     for list in [
-        &rules.roots,
-        &rules.folder_names,
-        &rules.folder_paths,
-        &rules.extensions,
-        &rules.file_names,
+        rules.active_roots(),
+        all(&rules.folder_names),
+        all(&rules.folder_paths),
+        all(&rules.extensions),
+        all(&rules.file_names),
     ] {
         for text in list {
             sum = add(sum, text.as_bytes());
@@ -202,7 +210,7 @@ mod tests {
     use crate::scope::Scope;
 
     #[test]
-    fn idx_5_saved_index_is_restored_only_when_intact_and_current() {
+    fn idx_5_exc_10_saved_index_is_restored_when_intact() {
         let rules = Rules {
             roots: vec!["C:\\".into()],
             ..Rules::default()
@@ -229,11 +237,12 @@ mod tests {
                 next: 4,
             },
             updated: 5,
+            current: true,
         };
 
         let path = std::env::temp_dir().join(format!("alcedo-store-{}.bin", std::process::id()));
         save(&path, &rules, &saved.index, saved.position, saved.updated).unwrap();
-        assert_eq!(load(&path, &rules), Some(saved));
+        assert_eq!(load(&path, &rules), Some(saved.clone()));
         assert_eq!(
             load(
                 &path,
@@ -242,7 +251,10 @@ mod tests {
                     ..rules.clone()
                 }
             ),
-            None
+            Some(Saved {
+                current: false,
+                ..saved
+            })
         );
 
         let mut bytes = fs::read(&path).unwrap();

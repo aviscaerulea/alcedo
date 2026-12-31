@@ -21,6 +21,7 @@ pub const LARGEST_LIMIT: u32 = 10_000;
 
 const LONGEST_TEXT: u32 = 4096;
 const BUFFER: u32 = 1 << 16;
+const LONGEST_CATCH_UP: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 
 /// 受け付けに使う名前付きパイプの名前。
@@ -87,6 +88,7 @@ fn answer(mut client: File, engine: &Engine) -> io::Result<()> {
     let length = read_number(&mut client)?.min(LONGEST_TEXT);
     let mut text = vec![0; length as usize];
     client.read_exact(&mut text)?;
+    engine.catch_up_within(LONGEST_CATCH_UP);
     let mut reply = String::new();
     for found in engine.search_files(&String::from_utf8_lossy(&text), limit as usize) {
         if let Found::File { path, folder } = found {

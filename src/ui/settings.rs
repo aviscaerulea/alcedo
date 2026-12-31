@@ -2,6 +2,7 @@
 
 use crate::ui::bar::Bar;
 use crate::ui::dress::Dress;
+use crate::ui::roots::Roots;
 use crate::ui::shell::pick_folder;
 use crate::ui::theme::{Theme, font};
 use crate::ui::{google as google_form, startup, wide};
@@ -9,7 +10,7 @@ use alcedo::engine::{Exclusion, Status};
 use alcedo::google::{self, Choice};
 use alcedo::scope::Rules;
 use alcedo::settings::{
-    CloseAfter, Color, FEWEST_ROWS, Hotkey, LONGEST_INTERVAL, MOST_ROWS, Monitor,
+    CloseAfter, Color, FEWEST_ROWS, Hotkey, LONGEST_INTERVAL, MOST_ROWS, Monitor, Reflect,
     SHORTEST_INTERVAL, Settings, WIDEST_GAP,
 };
 use std::cell::{Cell, RefCell};
@@ -20,6 +21,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::SS_NOPREFIX;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -57,6 +59,7 @@ const COLOR: i32 = 37;
 const CLOSE_AFTER: i32 = 38;
 const CLOSE_ON_BLUR: i32 = 39;
 const MONITOR: i32 = 44;
+const REFLECT: i32 = 45;
 const LABEL: i32 = -1;
 
 const KIND_NAME: usize = 0;
@@ -67,6 +70,10 @@ const COLORS: [(Color, &str); 3] = [
     (Color::System, "システムに合わせる"),
     (Color::Light, "ライト"),
     (Color::Dark, "ダーク"),
+];
+const REFLECTS: [(Reflect, &str); 2] = [
+    (Reflect::Detect, "検知してまとめて反映"),
+    (Reflect::Interval, "一定の間隔で反映"),
 ];
 const MONITORS: [(Monitor, &str); 2] = [
     (Monitor::Pointer, "マウスのあるモニタ"),
@@ -90,6 +97,7 @@ struct Form {
     font: Cell<HFONT>,
     dress: RefCell<Dress>,
     google: Option<String>,
+    list: Roots,
     roots: RefCell<Vec<String>>,
     exclusions: RefCell<Vec<Exclusion>>,
     hotkey: Cell<Hotkey>,
@@ -220,10 +228,12 @@ impl Form {
                 None,
             )?;
             let settings = bar.engine().settings();
+            let controls = create_controls(window, &parts())?;
             let form = Rc::new(Form {
                 window,
                 bar,
-                controls: create_controls(window, &parts())?,
+                controls,
+                list: Roots::new(GetDlgItem(Some(window), ROOTS)?)?,
                 font: Cell::new(HFONT::default()),
                 dress: RefCell::new(Dress::new(window, Theme::of(settings.color))),
                 google: google::find(),
@@ -242,6 +252,7 @@ impl Form {
             form.set_text(VISIBLE_ROWS, &settings.visible_rows.to_string());
             form.set_text(ROW_GAP, &settings.row_gap.to_string());
             form.set_text(HOTKEY, &hotkey_text(settings.hotkey));
+            form.offer(REFLECT, &REFLECTS, settings.reflect);
             form.offer(COLOR, &COLORS, settings.color);
             form.offer(MONITOR, &MONITORS, settings.monitor);
             form.offer(CLOSE_AFTER, &CLOSES, settings.close_after);
@@ -260,10 +271,12 @@ impl Form {
             );
             let _ = EnableWindow(form.control(BROWSE), false);
             let _ = SetWindowSubclass(form.control(HOTKEY), Some(hotkey_proc), 0, 0);
-            form.show_roots();
+            let _ = SetWindowSubclass(form.control(ROOTS), Some(roots_proc), 0, 0);
+            form.list.dress(form.dress.borrow().theme());
+            form.fit(GetDpiForWindow(window), None);
             form.show_exclusions();
             form.show_status();
-            form.fit(GetDpiForWindow(window), None);
+            form.show_reflect();
             Ok(form)
         }
     }
@@ -317,6 +330,7 @@ impl Form {
             );
             let old = self.font.replace(font("Yu Gothic UI", scale(15)));
             move_controls(&self.controls, self.font.get(), dpi);
+            self.list.fit(dpi);
             let _ = DeleteObject(old.into());
         }
     }
@@ -385,15 +399,25 @@ impl Form {
         if theme != self.dress.borrow().theme() {
             let dress = Dress::new(self.window, theme);
             self.dress.replace(dress);
+            self.list.dress(theme);
         }
     }
 
     /// 検索する場所の表示。
     fn show_roots(&self) {
-        self.fill(ROOTS, self.roots.borrow().iter().cloned());
+        let mut rules = Rules::default();
+        self.write_rules(&mut rules);
+        self.list.show(&rules);
     }
 
-    /// 除外するものの表示。
+    /// 変更を検知する設定での、更新の間隔の欄の無効化。
+    fn show_reflect(&self) {
+        let is_used = self.chosen(REFLECT, &REFLECTS) == Reflect::Interval;
+        // SAFETY: 自分のウィンドウだけを渡す。
+        let _ = unsafe { EnableWindow(self.control(LOCAL_INTERVAL), is_used) };
+    }
+
+    /// 除外するものと、それに合わせた検索する場所の表示。
     fn show_exclusions(&self) {
         let line = |exclusion: &Exclusion| match exclusion {
             Exclusion::Name(name) => format!("フォルダー名：{name}"),
@@ -404,6 +428,7 @@ impl Form {
             Exclusion::File(pattern) => format!("ファイル名：{pattern}"),
         };
         self.fill(EXCLUSIONS, self.exclusions.borrow().iter().map(line));
+        self.show_roots();
     }
 
     /// 索引の状態の表示。
@@ -522,7 +547,9 @@ impl Form {
     fn update_place(&self) {
         let selected = usize::try_from(self.send(ROOTS, LB_GETCURSEL, 0, 0)).ok();
         let place = selected.and_then(|at| self.roots.borrow().get(at).cloned());
+        let idle = selected.and_then(|at| self.list.reason(at));
         let text = match place {
+            _ if idle.is_some() => idle.unwrap_or_default(),
             None => "更新する場所を、一覧から選んでください。".to_owned(),
             Some(place) if !self.bar.engine().settings().rules.roots.contains(&place) => {
                 "まだ保存していない場所です。先に「保存」を押してください。".to_owned()
@@ -562,7 +589,6 @@ impl Form {
                 choice.write(&mut rules, &drive);
                 form.roots.replace(rules.roots.clone());
                 form.exclusions.replace(exclusions(&rules));
-                form.show_roots();
                 form.show_exclusions();
                 form.set_text(MESSAGE, "「保存」を押すと反映します。");
             }),
@@ -592,8 +618,12 @@ impl Form {
     /// 設定の保存と反映。
     fn save(&self) {
         let minutes = SHORTEST_INTERVAL..=LONGEST_INTERVAL;
-        let Some(local_interval) = self.number(LOCAL_INTERVAL, "更新の間隔", minutes.clone())
-        else {
+        let reflect = self.chosen(REFLECT, &REFLECTS);
+        let local_interval = match reflect {
+            Reflect::Detect => Some(self.bar.engine().settings().local_interval),
+            Reflect::Interval => self.number(LOCAL_INTERVAL, "更新の間隔", minutes.clone()),
+        };
+        let Some(local_interval) = local_interval else {
             return;
         };
         let Some(other_interval) = self.number(OTHER_INTERVAL, "更新の間隔", minutes) else {
@@ -608,6 +638,7 @@ impl Form {
             return;
         };
         let mut settings = Settings {
+            reflect,
             local_interval,
             other_interval,
             visible_rows,
@@ -669,6 +700,7 @@ impl Form {
                 let _ = unsafe { EnableWindow(self.control(BROWSE), is_path) };
                 self.show_count();
             }
+            (REFLECT, CBN_SELCHANGE) => self.show_reflect(),
             (TEXT, EN_CHANGE) => {
                 // SAFETY: 自分のウィンドウだけを渡す。
                 unsafe { SetTimer(Some(self.window), COUNT_TIMER, COUNT_DELAY, None) };
@@ -692,6 +724,7 @@ pub type Part = (PCWSTR, &'static str, i32, i32, i32, i32, i32, i32);
 /// 設定画面の部品。
 fn parts() -> Vec<Part> {
     const LIST: i32 = LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL.0 as i32 | WS_BORDER.0 as i32;
+    const OWN: i32 = LIST | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS;
     const FIELD: i32 = ES_AUTOHSCROLL | WS_BORDER.0 as i32;
     const NUMBER: i32 = FIELD | ES_NUMBER | TAB;
     const KEY: i32 = FIELD | ES_READONLY | TAB;
@@ -707,7 +740,7 @@ fn parts() -> Vec<Part> {
     let combo = w!("COMBOBOX");
     vec![
         (label, "検索する場所", LABEL, 0, 20, 14, 330, 22),
-        (list, "", ROOTS, LIST | TAB, 20, 38, 330, 102),
+        (list, "", ROOTS, OWN | TAB, 20, 38, 330, 102),
         (button, "追加(&A)...", ROOT_ADD, TAB, 362, 38, 158, 30),
         (button, "外す(&R)", ROOT_REMOVE, TAB, 362, 74, 158, 30),
         (
@@ -749,21 +782,11 @@ fn parts() -> Vec<Part> {
         (button, "追加(&E)", EXCLUSION_ADD, TAB, 362, 384, 158, 30),
         (button, "参照(&B)...", BROWSE, TAB, 362, 420, 158, 30),
         (label, "", COUNT, NO_PREFIX, 20, 422, 330, 22),
+        (label, "固定ドライブの変更", LABEL, 0, 556, 18, 190, 22),
+        (combo, "", REFLECT, CHOICE, 750, 14, 170, 160),
         (
             label,
             "固定ドライブ（C: など）の更新の間隔",
-            LABEL,
-            0,
-            556,
-            18,
-            270,
-            22,
-        ),
-        (edit, "", LOCAL_INTERVAL, NUMBER, 830, 14, 60, 27),
-        (label, "分", LABEL, 0, 896, 18, 30, 22),
-        (
-            label,
-            "ほかのドライブ（G: など）の更新の間隔",
             LABEL,
             0,
             556,
@@ -771,11 +794,11 @@ fn parts() -> Vec<Part> {
             270,
             22,
         ),
-        (edit, "", OTHER_INTERVAL, NUMBER, 830, 50, 60, 27),
+        (edit, "", LOCAL_INTERVAL, NUMBER, 830, 50, 60, 27),
         (label, "分", LABEL, 0, 896, 54, 30, 22),
         (
             label,
-            "スクロールせずに見せる結果の件数",
+            "ほかのドライブ（G: など）の更新の間隔",
             LABEL,
             0,
             556,
@@ -783,44 +806,56 @@ fn parts() -> Vec<Part> {
             270,
             22,
         ),
-        (edit, "", VISIBLE_ROWS, NUMBER, 830, 86, 60, 27),
-        (label, "件", LABEL, 0, 896, 90, 30, 22),
-        (label, "結果どうしの隙間の広さ", LABEL, 0, 556, 126, 270, 22),
-        (edit, "", ROW_GAP, NUMBER, 830, 122, 60, 27),
-        (label, "px", LABEL, 0, 896, 126, 30, 22),
+        (edit, "", OTHER_INTERVAL, NUMBER, 830, 86, 60, 27),
+        (label, "分", LABEL, 0, 896, 90, 30, 22),
+        (
+            label,
+            "スクロールせずに見せる結果の件数",
+            LABEL,
+            0,
+            556,
+            126,
+            270,
+            22,
+        ),
+        (edit, "", VISIBLE_ROWS, NUMBER, 830, 122, 60, 27),
+        (label, "件", LABEL, 0, 896, 126, 30, 22),
+        (label, "結果どうしの隙間の広さ", LABEL, 0, 556, 162, 270, 22),
+        (edit, "", ROW_GAP, NUMBER, 830, 158, 60, 27),
+        (label, "px", LABEL, 0, 896, 162, 30, 22),
         (
             label,
             "開くキー（欄を選んで押す）",
             LABEL,
             0,
             556,
-            170,
+            206,
             190,
             22,
         ),
-        (edit, "", HOTKEY, KEY, 750, 166, 170, 27),
-        (label, "画面の色", LABEL, 0, 556, 206, 190, 22),
-        (combo, "", COLOR, CHOICE, 750, 202, 170, 160),
-        (label, "検索バーを出すモニタ", LABEL, 0, 556, 242, 190, 22),
-        (combo, "", MONITOR, CHOICE, 750, 238, 170, 160),
+        (edit, "", HOTKEY, KEY, 750, 202, 170, 27),
+        (label, "画面の色", LABEL, 0, 556, 242, 190, 22),
+        (combo, "", COLOR, CHOICE, 750, 238, 170, 160),
+        (label, "検索バーを出すモニタ", LABEL, 0, 556, 278, 190, 22),
+        (combo, "", MONITOR, CHOICE, 750, 274, 170, 160),
         (
             label,
             "結果を操作した後の検索バー",
             LABEL,
             0,
             556,
-            278,
+            314,
             190,
             22,
         ),
-        (combo, "", CLOSE_AFTER, CHOICE, 750, 274, 170, 160),
+        (combo, "", CLOSE_AFTER, CHOICE, 750, 310, 170, 160),
         (
             button,
-            "ほかの窓に移ったら検索バーを閉じる(&F)",
+            "ほかのウィンドウに移ったら検索バーを閉じる(&F)",
             CLOSE_ON_BLUR,
             CHECK,
             556,
-            316,
+            352,
             364,
             26,
         ),
@@ -830,7 +865,7 @@ fn parts() -> Vec<Part> {
             STARTUP,
             CHECK,
             556,
-            348,
+            384,
             364,
             26,
         ),
@@ -990,6 +1025,13 @@ unsafe extern "system" fn window_proc(
                 form.command(wparam.0 as i16 as i32, wparam.0 as u32 >> 16);
                 return LRESULT(0);
             }
+            WM_DRAWITEM if wparam.0 as i32 == ROOTS => {
+                let theme = form.dress.borrow().theme();
+                // SAFETY: Windows は、このメッセージで有効な構造体を渡す。
+                form.list
+                    .draw(unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) }, theme);
+                return LRESULT(1);
+            }
             WM_TIMER => {
                 // SAFETY: 自分のウィンドウだけを渡す。
                 let _ = unsafe { KillTimer(Some(window), COUNT_TIMER) };
@@ -1014,6 +1056,27 @@ unsafe extern "system" fn window_proc(
     }
     // SAFETY: 受け取った引数をそのまま渡す。
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+/// 検索する場所の一覧のメッセージの処理。
+unsafe extern "system" fn roots_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_MOUSEMOVE
+        && let Some(form) = current()
+    {
+        form.list.hover(POINT {
+            x: lparam.0 as i16 as i32,
+            y: (lparam.0 >> 16) as i16 as i32,
+        });
+    }
+    // SAFETY: 受け取った引数をそのまま渡す。
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
 /// ショートカットキーの欄のメッセージの処理。

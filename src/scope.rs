@@ -19,6 +19,76 @@ pub struct Rules {
     pub file_names: Vec<String>,
 }
 
+impl Rules {
+    /// 検索する場所のうち、無効でないもの。
+    pub fn active_roots(&self) -> Vec<&String> {
+        let idle = idle_roots(self);
+        let roots = self.roots.iter().zip(idle);
+        roots
+            .filter(|(_, idle)| idle.is_none())
+            .map(|(root, _)| root)
+            .collect()
+    }
+}
+
+/// 検索する場所が無効になる理由。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Idle {
+    /// ほかの場所に含まれるか、先の行と同じ。値はその場所とする。
+    Duplicate(String),
+    /// 除外するフォルダー名に当たる。
+    Name(String),
+    /// 除外するパスに含まれる。
+    Path(String),
+}
+
+/// 検索する場所ごとの、無効になる理由。
+///
+/// `rules.roots` と同じ並びで返し、有効な場所は `None` とする。
+pub fn idle_roots(rules: &Rules) -> Vec<Option<Idle>> {
+    let split = |path: &String| -> Vec<String> { parts(path).collect() };
+    let roots: Vec<_> = rules.roots.iter().map(split).collect();
+    let paths: Vec<_> = rules.folder_paths.iter().map(split).collect();
+    let names: Vec<_> = rules
+        .folder_names
+        .iter()
+        .map(|name| normalize(name.trim()))
+        .collect();
+    let excluded = |root: &Vec<String>| {
+        (1..=root.len()).find_map(|depth| {
+            let path = paths.iter().position(|path| *path == root[..depth]);
+            let name = names
+                .iter()
+                .position(|name| depth > 1 && *name == root[depth - 1]);
+            path.map(|at| Idle::Path(rules.folder_paths[at].clone()))
+                .or_else(|| name.map(|at| Idle::Name(rules.folder_names[at].clone())))
+        })
+    };
+    let mut idle: Vec<_> = roots.iter().map(excluded).collect();
+    let searched: Vec<usize> = (0..roots.len())
+        .filter(|&at| idle[at].is_none() && !roots[at].is_empty())
+        .collect();
+    for &at in &searched {
+        let above = searched
+            .iter()
+            .filter(|&&other| {
+                let is_above = roots[other].len() < roots[at].len();
+                (is_above || (other < at && roots[other].len() == roots[at].len()))
+                    && roots[at].starts_with(&roots[other])
+            })
+            .min_by_key(|&&other| roots[other].len());
+        idle[at] = above.map(|&other| Idle::Duplicate(rules.roots[other].clone()));
+    }
+    idle
+}
+
+/// パスの、正規化した階層ごとの名前。
+fn parts(path: &str) -> impl Iterator<Item = String> {
+    path.split(['\\', '/'])
+        .filter(|part| !part.is_empty())
+        .map(|part| normalize(part).into_owned())
+}
+
 /// フォルダーの扱い。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Folder {
@@ -67,7 +137,7 @@ impl Scope {
                 .map(|n| normalize(n.trim()).into_owned())
                 .collect(),
         };
-        for path in &rules.roots {
+        for path in rules.active_roots() {
             let node = scope.insert(path);
             scope.nodes[node].root = true;
         }
@@ -81,8 +151,7 @@ impl Scope {
     /// パスの木への追加。
     fn insert(&mut self, path: &str) -> usize {
         let mut at = 0;
-        for part in path.split(['\\', '/']).filter(|p| !p.is_empty()) {
-            let key = normalize(part).into_owned();
+        for key in parts(path) {
             at = match self.nodes[at].children.get(&key) {
                 Some(&next) => next as usize,
                 None => {
@@ -128,7 +197,7 @@ impl Scope {
             let node = &self.nodes[n as usize];
             (node.root, node.excluded)
         });
-        if excluded || (!root && self.folder_names.contains(name)) {
+        if excluded || self.folder_names.contains(name) {
             Folder::Dropped
         } else if inside || root {
             Folder::Inside(next)
@@ -262,6 +331,83 @@ mod tests {
         );
         assert_eq!(scope.place("G:\\$RECYCLE.BIN"), Folder::Dropped);
         assert!(matches!(scope.place("G:"), Folder::Passage(_)));
+    }
+
+    fn idle(roots: &[&str], names: &[&str], paths: &[&str]) -> Vec<Option<Idle>> {
+        idle_roots(&Rules {
+            roots: list(roots),
+            folder_names: list(names),
+            folder_paths: list(paths),
+            ..Rules::default()
+        })
+    }
+
+    #[test]
+    fn set_8_a_place_inside_another_is_a_duplicate() {
+        let duplicate = |of: &str| Some(Idle::Duplicate(of.into()));
+        assert_eq!(
+            idle(&["D:\\work\\a", "D:\\", "d:\\WORK", "C:\\"], &[], &[]),
+            [duplicate("D:\\"), None, duplicate("D:\\"), None]
+        );
+        assert_eq!(
+            idle(
+                &["D:\\work", "D:/Work/", "D:\\work2", "D:\\ｗｏｒｋ\\a"],
+                &[],
+                &[]
+            ),
+            [None, duplicate("D:\\work"), None, duplicate("D:\\work")]
+        );
+    }
+
+    #[test]
+    fn set_9_a_place_under_an_exclusion_is_excluded() {
+        let name = |of: &str| Some(Idle::Name(of.into()));
+        let path = |of: &str| Some(Idle::Path(of.into()));
+        assert_eq!(
+            idle(
+                &[
+                    "D:\\app\\Out",
+                    "D:\\out\\a",
+                    "D:\\Data\\x",
+                    "D:\\data2",
+                    "E:\\"
+                ],
+                &["out", "e:"],
+                &["d:\\data\\"]
+            ),
+            [name("out"), name("out"), path("d:\\data\\"), None, None]
+        );
+        assert_eq!(
+            idle(&["D:\\", "D:\\out"], &["out"], &["D:\\out"]),
+            [None, path("D:\\out")]
+        );
+        assert_eq!(
+            idle(&["D:\\out\\a\\b"], &["out"], &["D:\\out\\a"]),
+            [name("out")]
+        );
+    }
+
+    #[test]
+    fn set_8_an_excluded_place_does_not_hide_the_places_inside() {
+        assert_eq!(
+            idle(&["D:\\a", "D:\\a", "D:\\a\\b"], &[], &["D:\\a"]),
+            vec![Some(Idle::Path("D:\\a".into())); 3]
+        );
+        assert_eq!(idle(&["", "D:\\a"], &[], &[]), [None, None]);
+    }
+
+    #[test]
+    fn set_10_idle_places_are_not_searched() {
+        let rules = Rules {
+            roots: list(&["D:\\app\\out", "D:\\work", "D:\\work\\a"]),
+            folder_names: list(&["out"]),
+            ..Rules::default()
+        };
+        assert_eq!(rules.active_roots(), ["D:\\work"]);
+        let scope = Scope::new(&rules);
+        assert_eq!(scope.place("D:\\app\\out"), Folder::Dropped);
+        assert_eq!(scope.place("D:\\app"), Folder::Dropped);
+        assert!(matches!(scope.place("D:\\work\\a"), Folder::Inside(_)));
     }
 
     #[test]

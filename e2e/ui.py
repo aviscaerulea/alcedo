@@ -32,22 +32,26 @@ import time
 import tomllib
 import winreg
 import zlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 EXE = Path(__file__).parent.parent / "target" / "release" / "alcedo.exe"
+VERSION = tomllib.loads((EXE.parents[2] / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 
 WM_CLOSE, WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH = 0x10, 0x0C, 0x0D, 0x0E
 WM_KEYDOWN, WM_CHAR, WM_SYSKEYDOWN, WM_COMMAND, WM_HOTKEY = 0x100, 0x102, 0x104, 0x111, 0x312
 WM_SETFOCUS, WM_KILLFOCUS = 0x7, 0x8
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP = 0x201, 0x202, 0x204, 0x205
-WM_COPYDATA, WM_CONTEXTMENU, NIN_SELECT = 0x4A, 0x7B, 0x400
+WM_COPYDATA, WM_CONTEXTMENU, NIN_SELECT, WM_MOUSEMOVE = 0x4A, 0x7B, 0x400, 0x200
 LB_GETTEXT, LB_GETTEXTLEN, LB_GETCOUNT, LB_SETCURSEL, LB_GETCURSEL = 0x189, 0x18A, 0x18B, 0x186, 0x188
+LB_GETITEMHEIGHT, TTM_GETTEXT = 0x1A1, 0x438
 CB_SETCURSEL, CBN_SELCHANGE = 0x14E, 1
 EM_SETSEL = 0xB1
 VK_RETURN, VK_CONTROL, VK_ESCAPE, VK_DOWN = 0x0D, 0x11, 0x1B, 0x28
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
 ROOTS, STATUS, UPDATE, EXCLUSIONS, EXCLUSION_REMOVE, KIND, TEXT, EXCLUSION_ADD, COUNT = 10, 13, 14, 20, 21, 22, 23, 24, 26
 OTHER_INTERVAL, HOTKEY, STARTUP, MESSAGE, SAVE, BM_CLICK = 31, 32, 33, 34, 1, 0xF5
+UPDATE_PLACE, LOCAL_INTERVAL, COLOR, REFLECT = 15, 30, 37, 45
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 user = C.WinDLL("user32", use_last_error=True)
@@ -75,6 +79,10 @@ for library, name, arguments, result in [
     (gdi, "CreateCompatibleBitmap", [W.HDC, C.c_int, C.c_int], W.HBITMAP),
     (gdi, "SelectObject", [W.HDC, W.HGDIOBJ], W.HGDIOBJ),
     (gdi, "GetDIBits", [W.HDC, W.HBITMAP, W.UINT, W.UINT, C.c_void_p, C.c_void_p, W.UINT], C.c_int),
+    (user, "GetParent", [W.HWND], W.HWND),
+    (kernel, "VirtualAllocEx", [W.HANDLE, C.c_void_p, C.c_size_t, W.DWORD, W.DWORD], C.c_void_p),
+    (kernel, "WriteProcessMemory", [W.HANDLE, C.c_void_p, C.c_void_p, C.c_size_t, C.c_void_p], W.BOOL),
+    (kernel, "ReadProcessMemory", [W.HANDLE, C.c_void_p, C.c_void_p, C.c_size_t, C.c_void_p], W.BOOL),
     (kernel, "GlobalLock", [C.c_void_p], C.c_void_p),
     (kernel, "GlobalUnlock", [C.c_void_p], W.BOOL),
 ]:
@@ -273,6 +281,15 @@ class App:
         shoot(menu(), "menu")
         assert repeat(lambda: user.PostMessageW(self.bar, WM_CHAR, ord(key), 0), closed), "メニューが閉じない"
 
+    def version(self):
+        """通知領域のメニューで、最上段に出る文字列"""
+        self.tray.act(WM_CONTEXTMENU)
+        popup = lambda: user.FindWindowExW(None, None, "#32768", None)
+        assert until(lambda: user.IsWindowVisible(W.HWND(popup()))), "メニューが現れない"
+        top = C.create_unicode_buffer(100)
+        user.GetMenuStringW(W.HMENU(user.SendMessageW(popup(), 0x1E1, 0, None)), 0, top, 100, 0x400)
+        return top.value
+
     def settings(self):
         """通知領域からの、設定画面の表示"""
         self.tray.act(NIN_SELECT)
@@ -284,6 +301,21 @@ class App:
         form = Form(user.FindWindowExW(None, None, "alcedo-settings", None))
         assert until(lambda: form.text(HOTKEY)), "設定画面の中身が出ない"
         return form
+
+    def tip(self, part):
+        """部品のツールチップの文字列
+
+        受け渡しに使うメモリは、alcedo のプロセスの中に置く。
+        """
+        window = user.FindWindowExW(None, None, "tooltips_class32", None)
+        place = kernel.VirtualAllocEx(self.process, None, 4096, 0x3000, 4)
+        owner = user.GetParent(W.HWND(part))
+        tool = struct.pack("<IIQQ16xQQQQ", 72, 0, owner, part, 0, place + 128, 0, 0)
+        assert kernel.WriteProcessMemory(self.process, place, tool, len(tool), None), C.get_last_error()
+        user.SendMessageW(window, TTM_GETTEXT, 1000, place)
+        text = C.create_unicode_buffer(1000)
+        assert kernel.ReadProcessMemory(self.process, place + 128, text, 2000, None), C.get_last_error()
+        return text.value
 
     def exited(self, limit=8):
         """プロセスの終了の待機"""
@@ -312,10 +344,15 @@ class Form:
         """ボタンのクリック"""
         user.SendMessageW(self.part(number), BM_CLICK, 0, None)
 
+    def select(self, number, at):
+        """選択欄か一覧での選択"""
+        message = LB_SETCURSEL if number in (ROOTS, EXCLUSIONS) else CB_SETCURSEL
+        user.SendMessageW(self.part(number), message, at, None)
+        user.SendMessageW(self.window, WM_COMMAND, CBN_SELCHANGE << 16 | number, None)
+
     def choose_kind(self, at):
         """除外の種類の選択"""
-        user.SendMessageW(self.part(KIND), CB_SETCURSEL, at, None)
-        user.SendMessageW(self.window, WM_COMMAND, CBN_SELCHANGE << 16 | KIND, None)
+        self.select(KIND, at)
 
     def close(self):
         """設定画面を閉じる操作"""
@@ -357,9 +394,9 @@ def put(*names, text=""):
         path.write_text(text, encoding="utf-8")
 
 
-def configure(roots=None, **rules):
-    """設定ファイルの作成"""
-    lines = [f"other_interval = 60\n[rules]\nroots = {json.dumps(roots or [TOP])}"]
+def configure(roots=None, top="", **rules):
+    """設定ファイルの作成。`top` は、表に入れない項目の行とする"""
+    lines = [f"other_interval = 60\n{top}\n[rules]\nroots = {json.dumps(roots or [TOP])}"]
     lines += [f"{name} = {json.dumps(value)}" for name, value in rules.items()]
     lines.append(f"[hotkey]\nmodifiers = 7\nkey = {KEY}\n")
     (DATA / "settings.toml").write_text("\n".join(lines), encoding="utf-8")
@@ -403,7 +440,7 @@ def scene_bar():
     assert until(lambda: not app.visible()), "BAR-3: ショートカットキーで閉じない"
     app.show()
     user.PostMessageW(app.bar, 6, 0, 0)
-    assert until(lambda: not app.visible()), "BAR-3: ほかの窓へ移っても閉じない"
+    assert until(lambda: not app.visible()), "BAR-3: ほかのウィンドウへ移っても閉じない"
     app.show()
     user.PostMessageW(app.bar, WM_CLOSE, 0, 0)
     assert until(lambda: not app.visible()), "BAR-3: Alt+F4 で閉じない"
@@ -545,15 +582,123 @@ def scene_settings():
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN) as key:
         assert NAME not in [winreg.EnumValue(key, at)[0] for at in range(winreg.QueryInfoKey(key)[1])]
     form.close()
-    app.tray.act(WM_CONTEXTMENU)
-    popup = lambda: user.FindWindowExW(None, None, "#32768", None)
-    assert until(lambda: user.IsWindowVisible(W.HWND(popup()))), "メニューが現れない"
-    top = C.create_unicode_buffer(100)
-    user.GetMenuStringW(W.HMENU(user.SendMessageW(popup(), 0x1E1, 0, None)), 0, top, 100, 0x400)
-    version = tomllib.loads((EXE.parents[2] / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-    assert top.value == f"alcedo v{version}(&V)", f"SET-6: 最上段にバージョンがない：{top.value}"
+    assert (top := app.version()) == f"alcedo v{VERSION}(&V)", f"SET-6: 最上段にバージョンがない：{top}"
     app.choose("Q")
     assert app.exited() and NIM_DELETE in app.tray.calls, "メニューから終了できない"
+
+
+def scene_places():
+    """SET-8〜SET-12、EXC-11、IDX-12：無効な場所、反映の切り替え、表示中の結果"""
+    put("log/b.txt", "skip/c.txt", "d.txt")
+    roots = [TOP, f"{TOP}\\log", f"{TOP}\\skip"]
+    configure(roots, 'close_on_blur = false\ncolor = "dark"', folder_names=["skip"])
+    app = App().ready()
+    form = app.settings()
+    assert list_items(form.part(ROOTS)) == roots, "SET-11: 無効な場所が一覧に出ない"
+
+    def refused(at):
+        form.select(ROOTS, at)
+        form.click(UPDATE_PLACE)
+        return form.text(MESSAGE)
+
+    duplicate = f"「{TOP}」に含まれるため、この指定は使いません。"
+    assert refused(1) == duplicate, f"SET-12: 重複した場所を更新した：{form.text(MESSAGE)}"
+    assert refused(2) == "除外するフォルダー名「skip」に当たるため、検索しません。", "SET-12: 除外した場所を更新した"
+    assert "始めました" in refused(0), "SET-12: 有効な場所を更新しない"
+    height = user.SendMessageW(form.part(ROOTS), LB_GETITEMHEIGHT, 0, None)
+    for at, expected in [(1, duplicate), (0, "")]:
+        user.SendMessageW(form.part(ROOTS), WM_MOUSEMOVE, 0, height * at + height // 2 << 16 | 30)
+        assert (tip := app.tip(form.part(ROOTS))) == expected, f"SET-11: 理由が違う：{tip}"
+    shoot(form.window, "dark")
+
+    app.show()
+    app.type("txt")
+    assert until(lambda: len(app.items()) == 2), f"SET-10: 結果が違う：{app.items()}"
+    form.choose_kind(0)
+    form.write(TEXT, "log")
+    form.click(EXCLUSION_ADD)
+    form.write(LOCAL_INTERVAL, "0")
+    enabled = lambda: bool(user.IsWindowEnabled(W.HWND(form.part(LOCAL_INTERVAL))))
+    assert not enabled(), "IDX-12: 検知の設定で、間隔の欄に入力できる"
+    form.select(COLOR, 1)
+    form.click(SAVE)
+    assert form.text(MESSAGE) == "保存しました。", "IDX-12: 使わない間隔のために保存できない"
+    assert saved()["rules"]["roots"] == roots, "SET-12: 無効な場所を設定から消した"
+    assert saved()["reflect"] == "detect" and saved()["local_interval"] > 0
+    assert until(lambda: app.items() == [f"{TOP}\\d.txt"]), f"EXC-11: 表示中の結果が変わらない：{app.items()}"
+    form.select(EXCLUSIONS, 0)
+    form.click(EXCLUSION_REMOVE)
+    assert refused(2) == duplicate, "SET-11: 保存の前に表示が変わらない"
+    shoot(form.window, "light")
+    form.select(REFLECT, 1)
+    assert enabled(), "IDX-12: 間隔の設定で、間隔の欄に入力できない"
+    form.click(SAVE)
+    assert "数字" in form.text(MESSAGE), "SET-4: 範囲外の間隔を保存した"
+    form.write(LOCAL_INTERVAL, "15")
+    form.click(SAVE)
+    assert (saved()["reflect"], saved()["local_interval"]) == ("interval", 15), "IDX-12: 切り替えを保存しない"
+    both = [f"{TOP}\\d.txt", f"{TOP}\\skip\\c.txt"]
+    assert until(lambda: sorted(app.items()) == both), f"SET-2: 外した除外の分が出ない：{app.items()}"
+    form.write(TEXT, "skip")
+    form.click(EXCLUSION_ADD)
+    form.click(SAVE)
+    assert until(lambda: app.items() == both[:1]), f"EXC-11: 足した除外の分が消えない：{app.items()}"
+
+
+def scene_detect():
+    """IDX-13、IDX-14：実物の NTFS のドライブでの、変更の検知"""
+    global TOP
+    TOP = str(FILES.resolve())
+    configure()
+    subprocess.run([EXE.parent / "examples" / "seed.exe", DATA], check=True)
+    put("alcedomark-a.txt")
+    os.utime(FILES / "alcedomark-a.txt", (1e9, 1e9))
+    app = App().ready()
+    app.show()
+    app.finds("alcedomark", ["alcedomark-a.txt"])
+    put("alcedomark-b.txt")
+    both = [f"{TOP}\\alcedomark-b.txt", f"{TOP}\\alcedomark-a.txt"]
+    assert until(lambda: app.items() == both), f"IDX-13: 開いている間の変更が出ない：{app.items()}"
+    chosen = lambda: list_items(app.list)[user.SendMessageW(app.list, LB_GETCURSEL, 0, None)]
+    assert chosen() == both[1], f"IDX-13: 選んでいた結果が変わった：{chosen()}"
+    app.key(VK_ESCAPE)
+    assert until(lambda: not app.visible())
+    put("alcedomark-c.txt")
+    found = subprocess.run([EXE.with_name("alcedo-cli.exe"), "alcedomark-c"], capture_output=True, text=True, encoding="utf-8")
+    assert found.stdout == f"{TOP}\\alcedomark-c.txt\n", f"IDX-14: CLI で直前の変更が出ない：{found}"
+    (FILES / "alcedomark-c.txt").rename(FILES / "alcedomark-d.txt")
+    app.show()
+    app.finds("alcedomark-c", [])
+    app.finds("alcedomark-d", ["alcedomark-d.txt"])
+
+
+def scene_release():
+    """SET-14：新しい版の表示"""
+    asked = []
+
+    class GitHub(BaseHTTPRequestHandler):
+        """最新のリリースへ転送する、偽の GitHub"""
+
+        def do_HEAD(self):
+            asked.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", "https://example.test/alcedo/releases/tag/v99.0.1")
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), GitHub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    os.environ["ALCEDO_RELEASES"] = f"http://127.0.0.1:{server.server_port}/latest"
+    configure()
+    app = App().ready()
+    assert until(lambda: asked), "SET-14: 最新の版を調べない"
+    time.sleep(0.5)
+    expected = f"alcedo v{VERSION}（v99.0.1 に更新できます）(&V)"
+    assert (top := app.version()) == expected, f"SET-14: 最新の版が出ない：{top}"
+    app.choose("Q")
+    assert app.exited() and asked == ["/latest"], f"SET-14: 問い合わせが 1 回でない：{asked}"
 
 
 def scene_failures():
@@ -624,7 +769,7 @@ def run_scene(name):
     KEY = 0x7C + 90 - ord(sys.argv[2])
     TOP = f"{DRIVE}\\files"
     subprocess.run(["subst", DRIVE, str(work / "drive")], check=True)
-    os.environ |= {"ALCEDO_NAME": NAME, "ALCEDO_DATA_DIR": str(DATA)}
+    os.environ |= {"ALCEDO_NAME": NAME, "ALCEDO_DATA_DIR": str(DATA), "ALCEDO_RELEASES": "", "ALCEDO_RELEASES_DELAY": "0"}
     DESKTOP_HANDLE, DESKTOP = isolate(name == "copy")
     job = kernel.CreateJobObjectW(None, None)
     limits = C.create_string_buffer(144)

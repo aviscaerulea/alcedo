@@ -1,7 +1,8 @@
-//! 決まった間隔での索引の更新。
+//! 変更の検知か、決まった間隔での索引の更新。
 
 use crate::engine::{Drive, Engine, now, widens};
 use crate::index::Index;
+use crate::journal::{Caught, Journal};
 use crate::merge::{Merged, merge, read_changes, read_full};
 use crate::mft::ROOT_RECORD;
 use crate::pipe;
@@ -12,16 +13,20 @@ use crate::watch::Watch;
 use std::collections::HashMap;
 use std::io::{self, BufReader};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{ERROR_JOURNAL_NOT_ACTIVE, FILETIME};
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW, QueryDosDeviceW};
 use windows::Win32::System::Threading::{
-    GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+    GetCurrentThread, GetThreadTimes, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+    THREAD_MODE_BACKGROUND_END,
 };
 use windows::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
 use windows::core::HSTRING;
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(30);
 const LONGEST_SLEEP: Duration = Duration::from_secs(3600);
+const SHORTEST_PACE: Duration = Duration::from_secs(60);
+const SHOWN_PACE: Duration = Duration::from_secs(2);
 const DAY: u64 = 86_400;
 
 /// 更新で使う、アプリの外とのやり取り。
@@ -29,9 +34,19 @@ pub struct Outside {
     /// 索引役が接続するパイプの名前。
     pub pipe: String,
     /// 索引役の起動。
-    pub launch: Box<dyn Fn() -> io::Result<()> + Send>,
-    /// 更新が 1 回終わるたびに呼ぶ処理。
-    pub updated: Box<dyn Fn() + Send>,
+    pub launch: Box<dyn Fn() -> io::Result<()> + Send + Sync>,
+    /// 更新が 1 回終わるたびに呼ぶ処理。索引が変わったかどうかを渡す。
+    pub updated: Box<dyn Fn(bool) + Send + Sync>,
+}
+
+/// 更新の時刻が来たドライブ。
+struct Batch {
+    rules: Rules,
+    drives: Vec<Drive>,
+    /// 変更を検知する設定かどうか。
+    detects: bool,
+    /// 検索のために急ぐかどうか。
+    is_urgent: bool,
 }
 
 /// 一覧をすべて読んだ後の、変更の監視。
@@ -40,59 +55,218 @@ struct Listing {
     read: u64,
 }
 
-/// 索引の更新の繰り返し。
+/// 固定ドライブ（NTFS）の更新の繰り返し。
 ///
 /// 専用のスレッドで呼び、戻らない。
-pub fn run(engine: &Engine, outside: &Outside) -> ! {
-    // SAFETY: 自分のスレッドの優先度を変えるだけで、ポインタを渡さない。
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+fn run_fixed(engine: &Engine, outside: &Outside) -> ! {
+    use_background(true);
+    loop {
+        let batch = wait_for_due(engine, true);
+        update_fixed(engine, outside, &batch);
+    }
+}
+
+/// ほかのドライブの更新の繰り返し。
+///
+/// 専用のスレッドで呼び、戻らない。
+fn run_others(engine: &Engine, outside: &Outside) -> ! {
+    use_background(true);
     let mut listings: HashMap<String, Listing> = HashMap::new();
     loop {
-        let (rules, drives) = wait_for_due(engine);
+        let batch = wait_for_due(engine, false);
         let status = engine.status();
         listings.retain(|name, _| status.iter().any(|status| status.drive == *name));
-        let (local, others): (Vec<Drive>, Vec<Drive>) =
-            drives.into_iter().partition(|d| is_ntfs(&d.name));
-        if !local.is_empty() {
-            update_local(engine, outside, &rules, &local);
-            (outside.updated)();
-        }
-        for drive in &others {
-            update_other(engine, &rules, drive, &mut listings);
-            (outside.updated)();
+        for drive in &batch.drives {
+            update_other(engine, &batch.rules, drive, &mut listings);
+            (outside.updated)(engine.has_changed(std::slice::from_ref(drive)));
         }
     }
 }
 
+/// 自分のスレッドの、低優先度への切り替えと解除。
+fn use_background(is_low: bool) {
+    let mode = if is_low {
+        THREAD_MODE_BACKGROUND_BEGIN
+    } else {
+        THREAD_MODE_BACKGROUND_END
+    };
+    // SAFETY: 自分のスレッドの優先度を変えるだけで、ポインタを渡さない。
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), mode) };
+}
+
+/// 自分のスレッドが使った CPU 時間。
+fn thread_time() -> Duration {
+    let mut times = [FILETIME::default(); 4];
+    let [created, ended, kernel, user] = &mut times;
+    // SAFETY: 受け取り先は呼び出しの間有効である。
+    let _ = unsafe { GetThreadTimes(GetCurrentThread(), created, ended, kernel, user) };
+    let ticks = |time: &FILETIME| (time.dwHighDateTime as u64) << 32 | time.dwLowDateTime as u64;
+    Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+}
+
+/// 検知した変更を次に取り込むまでの間隔。
+///
+/// `costs` はドライブごとの前回の取り込みに使った CPU 時間、`limit` は PC 全体に対する割合（%）の上限とする。
+fn pace(
+    shown: bool,
+    costs: impl Iterator<Item = Duration>,
+    limit: u32,
+    processors: u32,
+) -> Duration {
+    if shown {
+        return SHOWN_PACE;
+    }
+    let cost: Duration = costs.sum();
+    SHORTEST_PACE.max(cost * 100 / (limit * processors))
+}
+
+/// 次に更新する時刻までの残り。
+///
+/// `every` は設定の更新の間隔、`pace` は変更を検知する設定で取り込む間隔とする。
+fn remaining(drive: &Drive, every: Duration, pace: Option<Duration>) -> Duration {
+    let limit = match pace {
+        _ if drive.due => Duration::ZERO,
+        Some(_) if drive.error.is_some() => every,
+        Some(_) if drive.wants_full || drive.asked > drive.served => Duration::ZERO,
+        Some(pace) => pace,
+        None => every,
+    };
+    let checked = drive.checked;
+    checked.map_or(Duration::ZERO, |at| limit.saturating_sub(at.elapsed()))
+}
+
 /// 更新の時刻が来たドライブが出るまでの待機。
-fn wait_for_due(engine: &Engine) -> (Rules, Vec<Drive>) {
-    let mut state = engine.lock();
+///
+/// `fixed` が `true` のとき固定ドライブ（NTFS）だけを、`false` のときほかのドライブだけを扱う。
+fn wait_for_due(engine: &Engine, fixed: bool) -> Batch {
+    let processors = std::thread::available_parallelism().map_or(1, |count| count.get() as u32);
     loop {
-        let (local, other) = (state.settings.local_interval, state.settings.other_interval);
-        let now = now();
+        let mut kinds: HashMap<String, bool> = HashMap::new();
+        for status in engine.status() {
+            let kind = is_ntfs(&status.drive);
+            kinds.insert(status.drive, kind);
+        }
+        let mut state = engine.lock();
+        if state.drives.iter().any(|d| !kinds.contains_key(&d.name)) {
+            continue;
+        }
+        for drive in &mut state.drives {
+            drive.fixed = kinds[&drive.name];
+        }
+        let detects = fixed && state.detects();
+        let minutes = if fixed {
+            state.settings.local_interval
+        } else {
+            state.settings.other_interval
+        };
+        let every = Duration::from_secs(minutes as u64 * 60);
+        let costs = state.drives.iter().filter(|d| d.fixed).map(|d| d.cost);
+        let pace = pace(
+            state.shown,
+            costs,
+            state.settings.idle_cpu_limit as u32,
+            processors,
+        );
         let mut shortest = LONGEST_SLEEP;
         let mut due = Vec::new();
-        for drive in &mut state.drives {
-            let minutes = if is_ntfs(&drive.name) { local } else { other };
-            let next = drive.checked + minutes as u64 * 60;
-            drive.due |= next <= now;
-            if drive.due || !drive.places.is_empty() {
-                due.push(drive.clone());
-                if drive.due {
-                    drive.checked = now;
-                }
-                drive.due = false;
-                drive.places.clear();
-                drive.edits.clear();
-            } else {
-                shortest = shortest.min(Duration::from_secs(next - now));
+        for drive in state.drives.iter_mut().filter(|d| d.fixed == fixed) {
+            let left = remaining(drive, every, detects.then_some(pace));
+            if !left.is_zero() && drive.places.is_empty() {
+                shortest = shortest.min(left);
+                continue;
             }
+            drive.due = left.is_zero();
+            due.push(drive.clone());
+            if drive.due || detects {
+                drive.checked = Some(Instant::now());
+            }
+            drive.due = false;
+            drive.places.clear();
+            drive.edits.clear();
         }
         if !due.is_empty() {
-            return (state.settings.rules.clone(), due);
+            return Batch {
+                rules: state.settings.rules.clone(),
+                is_urgent: detects && due.iter().any(|d| d.asked > d.served),
+                drives: due,
+                detects,
+            };
         }
-        state = engine.wait(state, shortest);
+        drop(engine.wait(state, shortest));
     }
+}
+
+/// 固定ドライブの更新。
+///
+/// 変更を検知する設定では、変更履歴を自分で読み、読めないものだけを索引役に任せる。
+fn update_fixed(engine: &Engine, outside: &Outside, batch: &Batch) {
+    let mut rest = Vec::new();
+    let mut unreadable = Vec::new();
+    if batch.is_urgent {
+        use_background(false);
+    }
+    for drive in &batch.drives {
+        if !batch.detects || drive.wants_full {
+            rest.push(drive.clone());
+            continue;
+        }
+        let start = thread_time();
+        match update_detected(engine, &batch.rules, drive) {
+            Ok(true) => {
+                let cost = thread_time().saturating_sub(start);
+                set(engine, &drive.name, |drive| drive.cost = cost);
+                let done = std::slice::from_ref(drive);
+                engine.serve(done);
+                (outside.updated)(engine.has_changed(done));
+            }
+            Ok(false) => {
+                set(engine, &drive.name, |drive| drive.wants_full = true);
+                rest.push(Drive {
+                    wants_full: true,
+                    ..drive.clone()
+                });
+            }
+            Err(error) => {
+                rest.push(drive.clone());
+                if error.raw_os_error() != Some(ERROR_JOURNAL_NOT_ACTIVE.0 as i32) {
+                    unreadable.push((&drive.name, error));
+                }
+            }
+        }
+    }
+    if batch.is_urgent {
+        use_background(true);
+    }
+    if rest.is_empty() {
+        return;
+    }
+    update_local(engine, outside, &batch.rules, &rest);
+    for (name, error) in unreadable {
+        set(engine, name, |drive| {
+            let reason = || format!("変更を検知できません：{error}");
+            drive.error.get_or_insert_with(reason);
+        });
+    }
+    engine.serve(&rest);
+    (outside.updated)(engine.has_changed(&rest));
+}
+
+/// 変更履歴の続きの取り込み。
+///
+/// 全件の読み直しが要る場合は `false` を返す。
+fn update_detected(engine: &Engine, rules: &Rules, drive: &Drive) -> io::Result<bool> {
+    let scope = Scope::new(rules);
+    let caught = Journal::open(&drive.name)?.read(drive.position, &drive.index, &scope)?;
+    let Caught::Changes(position, changes) = caught else {
+        return Ok(false);
+    };
+    let index = match merge(&drive.index, &scope, &drive.name, &changes) {
+        Merged::Same => None,
+        Merged::Updated(index) => Some(*index),
+        Merged::NeedsFull => return Ok(false),
+    };
+    succeed(engine, rules, &drive.name, index, position, false);
+    Ok(true)
 }
 
 /// 索引役を使う、NTFS のドライブの更新。
@@ -275,8 +449,14 @@ fn succeed(
 
 /// 更新の失敗の記録。
 fn fail(engine: &Engine, name: &str, error: &io::Error) {
-    if let Some(drive) = engine.lock().drives.iter_mut().find(|d| d.name == name) {
-        drive.error = Some(error.to_string());
+    set(engine, name, |drive| drive.error = Some(error.to_string()));
+}
+
+/// ドライブの状態の書き換え。
+fn set(engine: &Engine, name: &str, change: impl FnOnce(&mut Drive)) {
+    let mut state = engine.lock();
+    if let Some(drive) = state.drives.iter_mut().find(|d| d.name == name) {
+        change(drive);
     }
 }
 
@@ -296,18 +476,27 @@ fn is_ntfs(drive: &str) -> bool {
 }
 
 /// 専用のスレッドでの、更新の開始。
+///
+/// 一覧の取得に時間のかかるドライブが固定ドライブを待たせないように、スレッドを分ける。
 pub fn start(engine: Arc<Engine>, outside: Outside) {
-    std::thread::spawn(move || run(&engine, &outside));
+    let outside = Arc::new(outside);
+    for run in [run_fixed, run_others] {
+        let (engine, outside) = (engine.clone(), outside.clone());
+        std::thread::spawn(move || run(&engine, &outside));
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::engine::{Change, Exclusion, Found};
+    use crate::journal::tests::{Place, place};
     use crate::settings::Settings;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// `X:` に `files` があるものとした検索の中心。
     pub(crate) fn sample(work: &Path, files: &[&str]) -> Engine {
@@ -377,8 +566,13 @@ pub(crate) mod tests {
         }
 
         fn update(&mut self) {
-            let (rules, drives) = wait_for_due(&self.engine);
-            update_other(&self.engine, &rules, &drives[0], &mut self.listings);
+            let batch = wait_for_due(&self.engine, false);
+            update_other(
+                &self.engine,
+                &batch.rules,
+                &batch.drives[0],
+                &mut self.listings,
+            );
         }
 
         fn update_on_time(&mut self) {
@@ -504,5 +698,212 @@ pub(crate) mod tests {
         let after = [reserved(None), reserved(Some(Index::default()))];
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!((before, after), (false, [true, true]));
+    }
+
+    /// 実物の NTFS のドライブにある作業用フォルダーと、その更新。
+    struct Detecting {
+        place: Place,
+        engine: Arc<Engine>,
+        outside: Outside,
+        launched: Arc<AtomicUsize>,
+        changed: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl Detecting {
+        fn new(test: &str, items: &[&str]) -> Self {
+            let place = place(&format!("updater-{test}"), items);
+            let data = place.path("data");
+            fs::create_dir_all(&data).unwrap();
+            let settings = Settings {
+                rules: place.rules.clone(),
+                ..Settings::default()
+            };
+            settings.save(&data.join("settings.toml")).unwrap();
+            let engine = Arc::new(Engine::open(&data).unwrap());
+            engine.commit(&place.drive, place.index.clone(), &place.rules);
+            {
+                let drive = &mut engine.lock().drives[0];
+                (drive.position, drive.updated) = (place.position, 1);
+            }
+            let (launched, changed) = (
+                Arc::<AtomicUsize>::default(),
+                Arc::<Mutex<Vec<bool>>>::default(),
+            );
+            let (launches, changes) = (launched.clone(), changed.clone());
+            let outside = Outside {
+                pipe: format!(r"\\.\pipe\alcedo-updater-{test}-{}", std::process::id()),
+                launch: Box::new(move || {
+                    launches.fetch_add(1, Ordering::SeqCst);
+                    Err(io::Error::other("索引役を起動できない"))
+                }),
+                updated: Box::new(move |changed| changes.lock().unwrap().push(changed)),
+            };
+            Detecting {
+                place,
+                engine,
+                outside,
+                launched,
+                changed,
+            }
+        }
+
+        fn put(&self, name: &str) {
+            fs::write(self.place.path("対象").join(name), "").unwrap();
+        }
+
+        fn update(&self) {
+            let batch = wait_for_due(&self.engine, true);
+            update_fixed(&self.engine, &self.outside, &batch);
+        }
+
+        fn found(&self, name: &str) -> bool {
+            !self.engine.search(name, 10).is_empty()
+        }
+
+        fn launched(&self) -> usize {
+            self.launched.load(Ordering::SeqCst)
+        }
+
+        /// 設定の更新の間隔と、変更を検知するときの間隔での、次の更新までの残り。
+        fn left(&self, pace: Option<Duration>) -> Duration {
+            remaining(&self.engine.lock().drives[0], EVERY, pace)
+        }
+    }
+
+    const EVERY: Duration = Duration::from_secs(1200);
+    const PACE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn idx_13_changes_are_taken_together_without_the_indexer() {
+        let rig = Detecting::new("together", &["対象/alcedo-a.txt"]);
+        rig.put("alcedo-b.txt");
+        rig.put("alcedo-c.txt");
+        rig.update();
+        assert!(rig.found("alcedo-b") && rig.found("alcedo-c"));
+        assert_eq!(*rig.changed.lock().unwrap(), [true]);
+        assert_eq!(rig.launched(), 0);
+        let left = rig.left(Some(PACE));
+        assert!(
+            left > PACE - Duration::from_secs(20) && left <= PACE,
+            "{left:?}"
+        );
+    }
+
+    #[test]
+    fn idx_13_the_pace_follows_the_bar() {
+        let none = || std::iter::empty();
+        assert_eq!(pace(false, none(), 1, 16), Duration::from_secs(60));
+        assert_eq!(pace(true, none(), 1, 16), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn idx_17_the_pace_keeps_the_cpu_under_the_limit() {
+        let costs = [6, 10].map(Duration::from_secs);
+        assert_eq!(
+            pace(false, costs.into_iter(), 1, 16),
+            Duration::from_secs(100)
+        );
+        assert_eq!(
+            pace(false, costs.into_iter(), 1, 4),
+            Duration::from_secs(400)
+        );
+        assert_eq!(
+            pace(false, costs.into_iter(), 100, 4),
+            Duration::from_secs(60)
+        );
+        let small = Duration::from_millis(100);
+        assert_eq!(pace(false, [small].into_iter(), 1, 1), SHORTEST_PACE);
+    }
+
+    #[test]
+    fn idx_12_only_the_chosen_way_starts_an_update() {
+        let rig = Detecting::new("chosen", &[]);
+        rig.update();
+        let checked = |seconds| {
+            rig.engine.lock().drives[0].checked =
+                Some(Instant::now() - Duration::from_secs(seconds));
+        };
+        checked(1300);
+        assert_eq!(rig.left(None), Duration::ZERO);
+        let slow = Duration::from_secs(3000);
+        assert!(!rig.left(Some(slow)).is_zero());
+        checked(100);
+        assert!(!rig.left(None).is_zero());
+        assert_eq!(rig.left(Some(PACE)), Duration::ZERO);
+    }
+
+    #[test]
+    fn idx_15_unrelated_changes_keep_the_index() {
+        let rig = Detecting::new("unrelated", &["対象/alcedo-a.txt"]);
+        let before = rig.engine.lock().drives[0].index.clone();
+        rig.put("alcedo-b.tmp");
+        fs::write(rig.place.path("対象の外/alcedo-c.txt"), "").unwrap();
+        rig.update();
+        let drive = rig.engine.lock().drives[0].clone();
+        assert!(Arc::ptr_eq(&drive.index, &before));
+        assert!(drive.position.next > rig.place.position.next);
+        assert_eq!(*rig.changed.lock().unwrap(), [false]);
+    }
+
+    #[test]
+    fn idx_14_a_search_from_outside_waits_for_the_changes() {
+        let rig = Detecting::new("urgent", &["対象/alcedo-a.txt"]);
+        rig.update();
+        rig.put("alcedo-b.txt");
+        std::thread::scope(|scope| {
+            scope.spawn(|| rig.update());
+            rig.engine.catch_up_within(Duration::from_secs(30));
+            assert!(rig.found("alcedo-b"));
+        });
+        rig.put("alcedo-c.txt");
+        rig.engine.set_shown(true);
+        rig.update();
+        assert!(rig.found("alcedo-c"));
+        let start = Instant::now();
+        rig.engine.catch_up_within(Duration::from_millis(100));
+        assert!(start.elapsed() >= Duration::from_millis(100));
+    }
+
+    #[test]
+    fn idx_16_a_broken_history_reads_everything_and_waits_after_a_failure() {
+        let rig = Detecting::new("broken", &["対象/alcedo-a.txt"]);
+        rig.engine.lock().drives[0].position.journal ^= 1;
+        rig.update();
+        assert_eq!(rig.launched(), 1);
+        assert!(rig.found("alcedo-a"));
+        {
+            let state = rig.engine.lock();
+            let drive = &state.drives[0];
+            assert!(drive.wants_full);
+            assert_eq!(drive.error.as_deref(), Some("索引役を起動できない"));
+        }
+        assert!(rig.left(Some(PACE)) > PACE);
+        let start = Instant::now();
+        rig.engine.catch_up_within(Duration::from_secs(30));
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(rig.left(Some(PACE)) > PACE);
+    }
+
+    #[test]
+    fn idx_16_an_unreadable_history_goes_to_the_indexer() {
+        let rig = Detecting::new("unreadable", &["対象/alcedo-a.txt"]);
+        let mut batch = wait_for_due(&rig.engine, true);
+        rig.engine.lock().drives[0].name = "?:".into();
+        batch.drives[0].name = "?:".into();
+        let index = batch.drives[0].index.clone();
+        update_fixed(&rig.engine, &rig.outside, &batch);
+        let drive = rig.engine.lock().drives[0].clone();
+        assert!(Arc::ptr_eq(&drive.index, &index) && !drive.wants_full);
+        assert!(drive.error.is_some());
+        assert_eq!(*rig.changed.lock().unwrap(), [false]);
+    }
+
+    #[test]
+    fn exc_10_a_drive_that_wants_everything_goes_to_the_indexer() {
+        let rig = Detecting::new("wants", &["対象/alcedo-a.txt"]);
+        rig.engine.lock().drives[0].wants_full = true;
+        rig.update();
+        assert_eq!(rig.launched(), 1);
+        assert!(rig.engine.lock().drives[0].wants_full);
     }
 }

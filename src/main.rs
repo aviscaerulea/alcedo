@@ -10,14 +10,14 @@ mod ui;
 
 use alcedo::engine::Engine;
 use alcedo::priority::favor_speed;
-use alcedo::remote;
 use alcedo::updater::{self, Outside};
+use alcedo::{release, remote};
 use std::env;
 use std::error::Error;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use ui::{bar, settings, shell, wide};
@@ -87,26 +87,23 @@ fn run(name: &str) -> Result<(), Box<dyn Error>> {
         Engine::open(&folder).map_err(|e| format!("「{}」を読めません：{e}", folder.display()))?,
     );
     shell::initialize_window_thread();
-    let bar = bar::Bar::create(engine.clone(), name)?;
+    let bar = bar::Bar::create(engine.clone(), name, watch_releases())?;
     bar.use_hotkey(engine.settings().hotkey);
     if let Err(e) = remote::serve(name, engine.clone()) {
         bar.warn(&format!("alcedo-cli からの検索を受け付けられません：{e}"));
     }
 
-    let (target, apps) = (bar.target(), engine.clone());
-    std::thread::spawn(move || {
-        shell::initialize();
-        refresh_apps(&apps);
-        target.post(bar::WM_UPDATED);
-    });
-    let (apps, task) = (engine.clone(), name.to_owned());
+    bar.refresh_apps();
+    let (target, task) = (bar.target(), name.to_owned());
     let outside = Outside {
         pipe: format!(r"\\.\pipe\{name}"),
         launch: Box::new(move || shell::launch_indexer(&task)),
-        updated: Box::new(move || {
-            shell::initialize();
-            refresh_apps(&apps);
-            target.post(bar::WM_UPDATED);
+        updated: Box::new(move |changed| {
+            target.post(if changed {
+                bar::WM_CHANGED
+            } else {
+                bar::WM_UPDATED
+            });
         }),
     };
     updater::start(engine, outside);
@@ -156,9 +153,17 @@ fn tell_running(window: HWND, quit: bool) -> windows::core::Result<()> {
     Ok(())
 }
 
-/// アプリの一覧の読み直し。
-fn refresh_apps(engine: &Engine) {
-    if let Ok(apps) = shell::list_apps() {
-        engine.set_apps(apps);
+/// 新しい版の確認の開始。
+///
+/// 環境変数で、問い合わせ先（空なら調べない）と、待つ秒数を替えられる。
+fn watch_releases() -> Arc<OnceLock<String>> {
+    let address = env::var("ALCEDO_RELEASES").unwrap_or_else(|_| release::LATEST.to_owned());
+    if address.is_empty() {
+        return Arc::default();
     }
+    let seconds = env::var("ALCEDO_RELEASES_DELAY").ok();
+    let delay = seconds
+        .and_then(|text| text.parse().ok())
+        .map_or(release::DELAY, Duration::from_secs);
+    release::watch(address, delay)
 }

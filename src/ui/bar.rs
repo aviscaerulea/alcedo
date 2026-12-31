@@ -8,16 +8,20 @@ use crate::ui::tray::{self, Tray};
 use crate::ui::{Target, settings, take, wide};
 use alcedo::engine::{Change, Engine, Exclusion, Found};
 use alcedo::notices::{self, Notices};
+use alcedo::release;
 use alcedo::scope::extension;
 use alcedo::settings::Hotkey;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, OnceLock};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -32,13 +36,14 @@ pub const CLASS: PCWSTR = w!("alcedo-bar");
 pub const WM_OPEN: u32 = WM_APP + 1;
 /// 起動済みの alcedo を終了させるメッセージ。
 pub const WM_QUIT_APP: u32 = WM_APP + 2;
-/// 索引かアプリの一覧の更新が終わったことを知らせるメッセージ。
+/// 索引の更新が終わり、内容は変わらなかったことを知らせるメッセージ。
 pub const WM_UPDATED: u32 = WM_APP + 3;
+/// 索引かアプリの一覧の内容が変わったことを知らせるメッセージ。
+pub const WM_CHANGED: u32 = WM_APP + 8;
 const WM_RESULTS: u32 = WM_APP + 4;
 const WM_ICON: u32 = WM_APP + 5;
 const WM_TRAY: u32 = WM_APP + 6;
 const WM_WARN: u32 = WM_APP + 7;
-const WM_CHANGED: u32 = WM_APP + 8;
 const WM_NOTICE: u32 = WM_APP + 9;
 const WM_APPLIED: u32 = WM_APP + 10;
 const WM_DELETED: u32 = WM_APP + 11;
@@ -66,7 +71,6 @@ const GLYPH_FONT: i32 = 20;
 const MENU_SETTINGS: usize = 1;
 const MENU_QUIT: usize = 2;
 const MENU_VERSION: usize = 3;
-const PAGE: &str = env!("CARGO_PKG_REPOSITORY");
 
 /// 検索の依頼。
 struct Request {
@@ -115,7 +119,7 @@ pub struct Bar {
     stays: Cell<bool>,
     rows: Cell<i32>,
     gap: Cell<i32>,
-    kept_row: Cell<Option<usize>>,
+    keeps: Cell<bool>,
     renaming: RefCell<Option<String>>,
     system: RefCell<Option<Rc<SystemMenu>>>,
     changes: RefCell<Vec<Change>>,
@@ -123,13 +127,18 @@ pub struct Bar {
     missed: Cell<bool>,
     _notices: Notices,
     name: String,
+    latest: Arc<OnceLock<String>>,
 }
 
 impl Bar {
     /// 隠した検索バーの作成。
     ///
-    /// `name` は、並べて動かす alcedo どうしを見分ける名前とする。
-    pub fn create(engine: Arc<Engine>, name: &str) -> Result<&'static Bar> {
+    /// `name` は、並べて動かす alcedo どうしを見分ける名前とし、`latest` には、最新の版が違うと分かったときに値が入る。
+    pub fn create(
+        engine: Arc<Engine>,
+        name: &str,
+        latest: Arc<OnceLock<String>>,
+    ) -> Result<&'static Bar> {
         // SAFETY: このスレッドのウィンドウだけを作り、状態は終了まで解放しない。
         unsafe {
             let instance = GetModuleHandleW(None)?;
@@ -236,7 +245,7 @@ impl Bar {
                 stays: Cell::new(false),
                 rows: Cell::new(settings.visible_rows as i32),
                 gap: Cell::new(settings.row_gap as i32),
-                kept_row: Cell::new(None),
+                keeps: Cell::new(false),
                 renaming: RefCell::default(),
                 system: RefCell::default(),
                 changes: RefCell::default(),
@@ -244,6 +253,7 @@ impl Bar {
                 missed: Cell::new(false),
                 _notices: Notices::start(window, WM_NOTICE),
                 name: name.to_owned(),
+                latest,
             }));
             SetWindowLongPtrW(window, GWLP_USERDATA, std::ptr::from_ref(bar) as isize);
             let _ = SetWindowSubclass(edit, Some(edit_proc), 0, std::ptr::from_ref(bar) as usize);
@@ -331,11 +341,26 @@ impl Bar {
         self.use_changes();
         self.use_settings();
         self.shown.set(true);
+        self.engine.set_shown(true);
+        self.refresh_apps();
         // SAFETY: 自分のウィンドウだけを渡す。
         unsafe {
             let _ = ShowWindow(self.window, SW_SHOW);
         }
         self.focus();
+    }
+
+    /// 別のスレッドでの、アプリの一覧の読み直し。
+    pub fn refresh_apps(&self) {
+        let (engine, target) = (self.engine.clone(), self.target());
+        std::thread::spawn(move || {
+            // SAFETY: 自分のスレッドの優先度を変えるだけで、ポインタを渡さない。
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+            shell::initialize();
+            if shell::list_apps().is_ok_and(|apps| engine.set_apps(apps)) {
+                target.post(WM_CHANGED);
+            }
+        });
     }
 
     /// 検索バーを前に出す処理。
@@ -395,6 +420,7 @@ impl Bar {
             self.end_rename();
             self.use_settings();
             self.resize();
+            self.search_again();
         }
     }
 
@@ -411,6 +437,7 @@ impl Bar {
     /// 検索バーを閉じる処理。
     fn hide(&self) {
         self.shown.set(false);
+        self.engine.set_shown(false);
         // SAFETY: 自分のウィンドウだけを渡す。
         let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
         self.reset();
@@ -421,7 +448,7 @@ impl Bar {
         self.end_rename();
         self.stays.set(false);
         self.missed.set(false);
-        self.kept_row.set(None);
+        self.keeps.set(false);
         self.engine.forget_undo();
         self.undoable.replace(None);
         self.open_when_ready.set(false);
@@ -455,7 +482,7 @@ impl Bar {
         }
     }
 
-    /// 索引が変わった後の、選んでいる行を保った検索のやり直し。
+    /// 索引が変わった後の、選んでいる結果を保った検索のやり直し。
     fn search_again(&self) {
         if !self.is_visible() {
             return;
@@ -463,7 +490,9 @@ impl Bar {
         if self.is_choosing() {
             self.missed.set(true);
         } else {
-            self.kept_row.set(self.selected_row());
+            if self.shown_number.get() == self.number.get() {
+                self.keeps.set(true);
+            }
             self.search();
         }
     }
@@ -507,12 +536,17 @@ impl Bar {
     fn fill(&self, found: Vec<Found>) {
         self.shown_number.set(self.number.get());
         self.end_rename();
-        let row = self.kept_row.take().unwrap_or(0);
-        let row = row.min(found.len().saturating_sub(1));
+        let keeps = self.keeps.take();
+        let row = if keeps {
+            kept_row(&self.results.borrow(), self.selected_row(), &found)
+        } else {
+            0
+        };
         let is_same = *self.results.borrow() == found;
         // SAFETY: 自分の子ウィンドウと、呼び出しの間有効な文字列だけを渡す。
         unsafe {
             if !is_same {
+                let top = SendMessageW(self.list, LB_GETTOPINDEX, None, None).0 as usize;
                 SendMessageW(self.list, WM_SETREDRAW, Some(WPARAM(0)), None);
                 SendMessageW(self.list, LB_RESETCONTENT, None, None);
                 for item in &found {
@@ -528,6 +562,9 @@ impl Bar {
                     );
                 }
                 self.results.replace(found);
+                if keeps {
+                    SendMessageW(self.list, LB_SETTOPINDEX, Some(WPARAM(top)), None);
+                }
                 SendMessageW(self.list, LB_SETCURSEL, Some(WPARAM(row)), None);
                 SendMessageW(self.list, WM_SETREDRAW, Some(WPARAM(1)), None);
             } else if self.selected_row() != Some(row) {
@@ -1047,10 +1084,11 @@ impl Bar {
 
     /// 通知領域のアイコンのメニュー。
     fn tray_menu(&'static self) {
+        let latest = self.latest.get().map(String::as_str);
         // SAFETY: 作ったメニューはここで破棄し、ほかは自分のウィンドウと定数だけを渡す。
         let chosen = unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
-            let version = wide(concat!("alcedo v", env!("CARGO_PKG_VERSION"), "(&V)"));
+            let version = wide(&format!("{}(&V)", release::title(latest)));
             let _ = AppendMenuW(menu, MF_STRING, MENU_VERSION, PCWSTR(version.as_ptr()));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("設定(&S)"));
@@ -1074,9 +1112,12 @@ impl Bar {
         match chosen as usize {
             MENU_SETTINGS => settings::open(self),
             MENU_QUIT => self.quit(),
-            MENU_VERSION => self.start(|| {
-                shell::open_page(PAGE).map_err(|e| format!("「{PAGE}」を開けません：{e}"))
-            }),
+            MENU_VERSION => {
+                let page = release::page(latest);
+                self.start(move || {
+                    shell::open_page(page).map_err(|e| format!("「{page}」を開けません：{e}"))
+                })
+            }
             _ => {}
         }
     }
@@ -1357,6 +1398,18 @@ fn start_searching(engine: Arc<Engine>, target: Target) -> Sender<Request> {
     sender
 }
 
+/// 一覧を差し替えた後に選ぶ行。
+///
+/// 選んでいた結果が新しい一覧にあればその行、なければ同じ番号の行とする。
+fn kept_row(before: &[Found], row: Option<usize>, after: &[Found]) -> usize {
+    let chosen = row.and_then(|row| before.get(row));
+    chosen
+        .and_then(|chosen| after.iter().position(|found| found == chosen))
+        .or(row)
+        .unwrap_or(0)
+        .min(after.len().saturating_sub(1))
+}
+
 /// キーが押されているかの判定。
 fn is_down(key: VIRTUAL_KEY) -> bool {
     // SAFETY: ポインタを渡さない。
@@ -1422,6 +1475,7 @@ unsafe extern "system" fn window_proc(
         {
             if bar.is_visible() {
                 bar.undoable.replace(None);
+                bar.keeps.set(false);
                 bar.search();
             }
         }
@@ -1633,6 +1687,23 @@ mod tests {
         assert_eq!(fit(800, 90, 52, 10), (190, 10));
         assert_eq!(fit(400, 90, 52, 10), (0, 5));
         assert_eq!(fit(50, 90, 52, 10), (0, 1));
+    }
+
+    #[test]
+    fn idx_13_the_chosen_result_stays_chosen() {
+        let list = |names: &[&str]| -> Vec<Found> {
+            let file = |name: &&str| Found::File {
+                path: format!("C:\\{name}"),
+                folder: false,
+            };
+            names.iter().map(file).collect()
+        };
+        let before = list(&["a", "b", "c"]);
+        assert_eq!(kept_row(&before, Some(1), &list(&["x", "a", "b"])), 2);
+        assert_eq!(kept_row(&before, Some(1), &list(&["a", "c", "d"])), 1);
+        assert_eq!(kept_row(&before, Some(2), &list(&["a"])), 0);
+        assert_eq!(kept_row(&before, None, &list(&["a", "b"])), 0);
+        assert_eq!(kept_row(&[], None, &[]), 0);
     }
 
     #[test]

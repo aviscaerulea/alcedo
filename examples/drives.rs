@@ -7,7 +7,7 @@
 
 use alcedo::engine::{Engine, Found};
 use alcedo::protocol::Position;
-use alcedo::settings::Settings;
+use alcedo::settings::{Reflect, Settings};
 use alcedo::store;
 use alcedo::updater::{self, Outside};
 use std::fs;
@@ -47,6 +47,7 @@ fn check(work: &Path) -> Vec<String> {
     let drive = work.to_str().unwrap()[..2].to_owned();
     let mut settings = Settings::default();
     settings.rules.roots = vec![format!("{drive}\\")];
+    settings.reflect = Reflect::Interval;
     settings.save(&data.join("settings.toml")).unwrap();
 
     let mut lines = Vec::new();
@@ -117,6 +118,28 @@ fn check(work: &Path) -> Vec<String> {
         .collect();
     expect(&again, &files, &after);
     lines.push("OK IDX-7 変更履歴が途切れたときの作り直し".to_owned());
+    drop(again);
+
+    settings.reflect = Reflect::Detect;
+    settings.save(&data.join("settings.toml")).unwrap();
+    store::save(&index, &settings.rules, &saved.index, lost, saved.updated).unwrap();
+    let (detecting, updated) = start(&data);
+    updated.recv_timeout(LIMIT).expect("更新が終わらない");
+    expect(&detecting, &files, &after);
+    put("alcedocheck-soon.txt");
+    let begin = Instant::now();
+    detecting.catch_up_within(LIMIT);
+    let caught = begin.elapsed();
+    let soon: Vec<&str> = after
+        .iter()
+        .chain(&["alcedocheck-soon.txt"])
+        .copied()
+        .collect();
+    expect(&detecting, &files, &soon);
+    lines.push(format!(
+        "OK IDX-14、IDX-16 途切れた後の全件の読み直しと、検知：{caught:?}"
+    ));
+
     times.sort();
     let (middle, slowest) = (times[times.len() / 2], times[times.len() - 1]);
     let late = times.iter().filter(|time| time.as_millis() >= 50).count();
@@ -144,7 +167,7 @@ fn start(data: &Path) -> (Arc<Engine>, Receiver<()>) {
         .join("alcedo-indexer.exe");
     let argument = pipe.clone();
     let launch = Box::new(move || Command::new(&indexer).arg(&argument).spawn().map(drop));
-    let updated_once = Box::new(move || {
+    let updated_once = Box::new(move |_| {
         let _ = sender.send(());
     });
     updater::start(
@@ -181,5 +204,7 @@ fn expect(engine: &Engine, files: &Path, names: &[&str]) {
         })
         .collect();
     found.sort();
+    let mut names = names.to_vec();
+    names.sort();
     assert_eq!(found, names, "見つかったものが違う");
 }
