@@ -334,6 +334,8 @@ impl SystemMenu {
         if message == WM_INITMENUPOPUP
             && wparam.0 == self.menu.0 as usize
             && self.context.borrow().is_none()
+            // SAFETY: 自分で作ったメニューだけを渡す。
+            && unsafe { GetMenuItemCount(Some(self.menu)) } == 0
             && self.fill().is_err()
         {
             // SAFETY: 自分で作ったメニューと、定数の文字列だけを渡す。
