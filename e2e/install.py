@@ -70,16 +70,19 @@ def check_elevation():
     """引用符を含むパスの、管理者としての実行への受け渡しの検査"""
     program = root / "O'Brien’s" / "ok.cmd"
     program.parent.mkdir()
-    program.write_text("@exit 0\n", encoding="ascii")
+    program.write_text('@chcp 65001 >nul\n@>"%~3" echo %~4\n@exit 1\n', encoding="ascii")
     python = sys.executable
     subprocess.run, subprocess.Popen, sys.executable = run_unelevated, start, str(program)
     try:
         elevate("place", str(program.parent))
     except SystemExit as stop:
-        sys.exit(f"NG INS-1：引用符を含むパスで実行できない：{stop}")
+        if str(program.parent) not in str(stop):
+            sys.exit(f"NG INS-1、INS-9：引用符を含むパスの受け渡しと失敗の表示：{stop}")
+    else:
+        sys.exit("NG INS-9：昇格した側の失敗が伝わらない")
     finally:
         subprocess.run, subprocess.Popen, sys.executable = fake_run, fake_start, python
-    print("OK INS-1：引用符を含むパスでの実行")
+    print("OK INS-1、INS-9：引用符を含むパスでの実行と、失敗の表示")
 
 
 def fake_start(command, **_options):
