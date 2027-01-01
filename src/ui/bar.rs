@@ -450,6 +450,7 @@ impl Bar {
                 self.note.replace(None);
             }
             self.use_settings();
+            self.redraw_inputs();
             self.resize();
             self.search_again();
         }
@@ -461,6 +462,7 @@ impl Bar {
         if theme != self.theme.get() {
             self.theme.set(theme);
             self.use_theme();
+            self.redraw_inputs();
             self.redraw();
             if self.help.is_open() {
                 self.open_help();
@@ -676,6 +678,14 @@ impl Bar {
         unsafe {
             let _ = RedrawWindow(Some(self.list), None, None, flags | RDW_FRAME);
             let _ = RedrawWindow(Some(self.window), None, None, flags);
+        }
+    }
+
+    /// 入力欄と改名の欄の、背景からの描き直し。
+    fn redraw_inputs(&self) {
+        for input in [self.edit, self.rename] {
+            // SAFETY: 自分の部品だけを渡す。
+            let _ = unsafe { InvalidateRect(Some(input), None, true) };
         }
     }
 
