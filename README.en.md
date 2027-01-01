@@ -25,6 +25,34 @@ Even with about 1.4 million files, it uses no more than 150 MB of memory.
 - Google Drive search: searches names only, without downloading files
 - Search from AI agents: shows results from the same index when you run a command
 
+### Comparison with Everything
+
+These figures were measured against [Everything](https://www.voidtools.com/) on the same PC, covering about 900,000 files in the same locations.
+Smaller values mean faster or lighter.
+
+| Item | alcedo | Everything |
+| --- | --- | --- |
+| From launch to the first search results | 0.16 s | 0.26 s |
+| Search (matching names only) | Not available | 5 ms |
+| Search (matching folder names too) | 9 ms | 30 ms |
+| Memory while idle | 44 MB | 80 MB |
+| CPU usage while idle (share of the whole PC) | 0.01% | 0.02% |
+| Size of the index files | 36 MB | 33 MB |
+
+By default, Everything matches names only, and such a search finishes faster than in alcedo.
+alcedo always matches folder names too.
+
+The figures were measured under these conditions:
+
+- Date and versions: 2027-01-02, a development version of alcedo after `v1.1.0`, and Everything `v1.4.1.1032` (including its resident service)
+- PC: Ryzen 7 9700X, 64 GB of memory, NVMe SSD, Windows 11
+- Scope: `C:\` and `D:\` (the same exclusions for both, without Google Drive)
+- Launch: median of 8 runs with a saved index
+- Search: time from entering the text until the list is filled, as the median of 15 runs for each of 8 search terms (alcedo lists the top 200 items, and Everything lists all of them)
+- Idle: both running at the same time for 5 minutes with their windows closed (memory is counted in the same way as in Task Manager)
+
+By default, alcedo waits 100 milliseconds after the last input before it starts searching, but the figures above were measured with this wait set to 0.
+
 ## Installation
 
 ### Requirements
