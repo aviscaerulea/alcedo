@@ -76,21 +76,29 @@ pub fn read_changes(from: &mut impl Read) -> io::Result<Changes> {
 
 /// 変更分の、今の索引への取り込み。
 pub fn merge(index: &Index, scope: &Scope, drive: &str, changes: &Changes) -> Merged {
-    let Some(&root) = index.records.first() else {
-        return Merged::Same;
-    };
-    let known: HashSet<u32> = index.records[..index.folder_count as usize]
+    match combine(index, scope, drive, changes) {
+        None => Merged::Same,
+        Some((_, true)) => Merged::NeedsFull,
+        Some((index, false)) => Merged::Updated(Box::new(index)),
+    }
+}
+
+/// 変更分を取り込んだ索引と、全件の読み取りが要るか。関わる変更がなければ `None`。
+fn combine(index: &Index, scope: &Scope, drive: &str, changes: &Changes) -> Option<(Index, bool)> {
+    let root = *index.records.first()?;
+    let known: HashMap<u32, u32> = index.records[..index.folder_count as usize]
         .iter()
         .copied()
+        .zip(0..)
         .collect();
     let touches = index.records.iter().any(|r| changes.changed.contains(r))
         || changes
             .folders
             .iter()
-            .any(|(n, _)| known.contains(&n.parent))
-        || changes.files.iter().any(|n| known.contains(&n.parent));
+            .any(|(n, _)| known.contains_key(&n.parent))
+        || changes.files.iter().any(|n| known.contains_key(&n.parent));
     if !touches {
-        return Merged::Same;
+        return None;
     }
 
     let kept = |id: &u32| !changes.changed.contains(&index.records[*id as usize]);
@@ -103,13 +111,15 @@ pub fn merge(index: &Index, scope: &Scope, drive: &str, changes: &Changes) -> Me
     for item in parents_first(folders, root) {
         builder.folder(item);
     }
-    let unknown = changes
+    let needs_full = changes
         .folders
         .iter()
-        .any(|(n, new)| !new && !known.contains(&n.record) && builder.has_folder(n.record));
-    if unknown {
-        return Merged::NeedsFull;
-    }
+        .any(|(n, new)| match known.get(&n.record) {
+            None => !new && builder.has_folder(n.record),
+            Some(&id) => builder
+                .state(n.record)
+                .is_some_and(|now| scope.reveals(scope.place(&index.path(id)), now)),
+        });
     let mut builder = builder.files();
     for id in (index.folder_count..index.len() as u32).filter(kept) {
         builder.file(index.item(id));
@@ -117,7 +127,7 @@ pub fn merge(index: &Index, scope: &Scope, drive: &str, changes: &Changes) -> Me
     for node in &changes.files {
         builder.file(node.item());
     }
-    Merged::Updated(Box::new(builder.finish()))
+    Some((builder.finish(), needs_full))
 }
 
 /// 利用者の操作による、パス 1 つの変更。
@@ -179,10 +189,7 @@ pub fn edit(index: &Index, scope: &Scope, drive: &str, change: &Change) -> Optio
             changes.files.push(node);
         }
     }
-    match merge(index, scope, drive, &changes) {
-        Merged::Updated(index) => Some(*index),
-        Merged::Same | Merged::NeedsFull => None,
-    }
+    combine(index, scope, drive, &changes).map(|(index, _)| index)
 }
 
 /// 同じファイルを指す、ほかの名前（ハードリンク）。
@@ -482,6 +489,38 @@ mod tests {
             assert_eq!(paths(&once), [format!("C:\\{left}")]);
             assert_eq!(edit(&once, &scope, "C:", &change), None);
         }
+    }
+
+    #[test]
+    fn idx_1_moves_that_reveal_unindexed_contents_need_everything() {
+        let rules = |roots: &[&str], paths: &[&str]| {
+            let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect();
+            Scope::new(&Rules {
+                roots: list(roots),
+                folder_paths: list(paths),
+                ..Rules::default()
+            })
+        };
+        let moved = |parent, name| Changes {
+            changed: [30].into(),
+            folders: vec![(node(30, parent, name), false)],
+            ..Changes::default()
+        };
+
+        let scope = rules(&["C:\\Parent\\子", "C:\\out"], &[]);
+        let merged = merge(&full(&scope), &scope, "C:", &moved(40, "Parent"));
+        assert_eq!(merged, Merged::NeedsFull);
+
+        let scope = rules(&["C:\\"], &["C:\\Parent\\子"]);
+        let index = full(&scope);
+        let merged = merge(&index, &scope, "C:", &moved(ROOT, "New"));
+        assert_eq!(merged, Merged::NeedsFull);
+        let renamed = Change::Renamed {
+            from: "C:\\Parent".into(),
+            to: "C:\\New".into(),
+        };
+        let edited = paths(&edit(&index, &scope, "C:", &renamed).unwrap());
+        assert!(edited.contains(&"C:\\New".to_owned()), "{edited:?}");
     }
 
     #[test]

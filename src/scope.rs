@@ -204,6 +204,13 @@ impl Scope {
         }
     }
 
+    /// 扱いが変わったとき、索引にない中身が対象に加わりうるかの判定。
+    pub fn reveals(&self, old: Folder, new: Folder) -> bool {
+        matches!(old, Folder::Passage(_) | Folder::Inside(Some(_)))
+            && new != Folder::Dropped
+            && new != old
+    }
+
     /// ファイルが検索の対象かの判定。
     ///
     /// `parent` は親フォルダーの扱い、`name` は正規化したファイル名とする。

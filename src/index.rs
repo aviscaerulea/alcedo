@@ -239,6 +239,11 @@ impl<'s> Builder<'s> {
         )
     }
 
+    /// 入れたフォルダーの扱い。
+    pub fn state(&self, record: u32) -> Option<Folder> {
+        self.folders.get(&record).map(|&(_, state)| state)
+    }
+
     /// フォルダーの追加の終了と、ファイルの追加の開始。
     pub fn files(self) -> FileBuilder<'s> {
         let mut builder = self;

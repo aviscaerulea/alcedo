@@ -630,7 +630,15 @@ impl Engine {
                 let known = state.history.paths_in(&drive.name);
                 (drive.name.clone(), drive.index.clone(), rules, known)
             };
-            let edited = edit(&before, &Scope::new(&rules), &name, change)
+            let scope = Scope::new(&rules);
+            let reveals = match change {
+                Change::Renamed { from, to } => {
+                    starts_with_drive(to, &name)
+                        && scope.reveals(scope.place(from), scope.place(to))
+                }
+                Change::Removed(_) => false,
+            };
+            let edited = edit(&before, &scope, &name, change)
                 .map(|index| (places(&index, &known), Arc::new(index)));
             let mut state = self.lock();
             let Some(place) = find(&state) else { return };
@@ -642,6 +650,11 @@ impl Engine {
             if !is_read && Arc::ptr_eq(&drive.index, &before) {
                 if let Some((opened, index)) = edited {
                     drive.use_index(index, &known, opened, history);
+                    if reveals && drive.fixed {
+                        drive.wants_full = true;
+                        drive.due = true;
+                        self.wake.notify_all();
+                    }
                 }
                 drive.edits.push((change.clone(), at));
                 return;
@@ -1290,6 +1303,31 @@ mod tests {
         }
         for path in ["D:\\other", "D:\\work\\a.txt"] {
             assert!(!engine.covers(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn act_6_a_rename_that_reveals_contents_reads_everything_again() {
+        for (test, excludes) in [("reveals", true), ("reveals-nothing", false)] {
+            let (engine, _place) = engine(test);
+            if excludes {
+                engine
+                    .exclude(&Exclusion::Path("D:\\log\\log".into()))
+                    .unwrap();
+            }
+            {
+                let drive = &mut engine.lock().drives[0];
+                (drive.fixed, drive.due) = (true, false);
+            }
+            let renamed = Change::Renamed {
+                from: "D:\\log".into(),
+                to: "D:\\logs".into(),
+            };
+            engine.change(&renamed, Instant::now());
+            assert_eq!(names(&engine, "logs")[0], "logs");
+            let state = engine.lock();
+            let drive = &state.drives[0];
+            assert_eq!((drive.wants_full, drive.due), (excludes, excludes));
         }
     }
 
