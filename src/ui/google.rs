@@ -199,7 +199,7 @@ impl Form {
                 height,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
-            form.font.set(font("Yu Gothic UI", scale(15)));
+            form.font.set(font("Yu Gothic UI", scale(15), FW_NORMAL));
             move_controls(&form.controls, form.font.get(), dpi);
             form.fill(scale(410));
             Ok(form)

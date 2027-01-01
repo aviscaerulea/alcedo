@@ -3,6 +3,7 @@
 pub mod bar;
 pub mod dress;
 pub mod google;
+pub mod help;
 pub mod icons;
 pub mod menu;
 pub mod roots;

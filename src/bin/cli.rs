@@ -1,5 +1,6 @@
 //! 端末や AI エージェントから使う、alcedo の検索コマンド。
 
+use alcedo::search::Input;
 use alcedo::{remote, skill};
 use std::env;
 use std::io::{self, Write};
@@ -13,6 +14,9 @@ const USAGE: &str = "\
 
 名前かフォルダー名に、すべての語を含むファイルとフォルダーのフルパスを、1 行に 1 件ずつ表示する。
 フォルダーの末尾には \\ を付ける。例：alcedo-cli 見積 xlsx
+
+  -<語>           その語を含むものを除く。例：alcedo-cli 見積 -下書き
+  '\"<語> <語>\"'   空白も含めて、この並びのものを探す。例：alcedo-cli '\"見積 2026\"'
 
   --limit <件数>  表示する最大の件数（1〜10000、省略時は 50）
   --skill         AI エージェント用の SKILL.md を表示する
@@ -95,6 +99,11 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, String> {
     if text.trim().is_empty() {
         return Err("探す語を付けてください。".to_owned());
     }
+    if let Some(condition) = Input::new(&text).conditions.first() {
+        return Err(format!(
+            "「?{condition}」は使えません。「?」で始まる語は、コマンドでは指定できません。"
+        ));
+    }
     Ok(Command::Search { text, limit })
 }
 
@@ -117,6 +126,25 @@ mod tests {
         assert_eq!(parsed(&["設計", "見積 xlsx"]), search("設計 見積 xlsx", 50));
         assert_eq!(parsed(&["--limit", "10000", "a"]), search("a", 10_000));
         assert_eq!(parsed(&["a", "--", "--limit"]), search("a --limit", 50));
+    }
+
+    #[test]
+    fn cli_1_reads_exclusions_and_phrases() {
+        let text = |arguments: &[&str]| match parsed(arguments) {
+            Ok(Command::Search { text, .. }) => text,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(text(&["見積", "-下書き"]), "見積 -下書き");
+        assert_eq!(text(&["\"見積 2026\""]), "\"見積 2026\"");
+        assert_eq!(text(&["見積", "\"?\"", "a?"]), "見積 \"?\" a?");
+        assert_eq!(text(&["見積", "?"]), "見積 ?");
+    }
+
+    #[test]
+    fn cli_5_rejects_conditions_for_ai() {
+        for arguments in [&["見積", "?契約"][..], &["？契約"], &["--", "?\"契約 前\""]] {
+            assert!(parsed(arguments).is_err(), "{arguments:?}");
+        }
     }
 
     #[test]

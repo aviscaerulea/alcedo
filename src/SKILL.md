@@ -19,6 +19,8 @@ Run it with the full path, which works even when it is not on PATH:
 
 - Prints one full path per line, best match first; a folder ends with `\`
 - Matches items whose full path contains every term, in any order; folder names narrow the result (`設計 見積 xlsx`)
+- `-term` leaves out items whose full path contains that term (`見積 -下書き`); alone, without a term to find, it returns nothing. For a term with spaces, put `-` before the double quotes (`見積 '-"旧 資料"'`)
+- Double quotes inside the argument keep spaces as part of the term (`'"見積 2026"'` matches `見積 2026.xlsx` but not `2026 見積.xlsx`). Run these from Bash or PowerShell 7, because Windows PowerShell 5.1 drops the inner quotes
 - Ignores case, full/half width, and hiragana/katakana differences
 - Returns up to 50 items. When the output reaches the limit and the target is not in it, add terms or raise `--limit` (at most 10000)
 - Exits 0 with no output when nothing matches, 1 on failure, and 2 on wrong usage, with the reason on stderr. If the reason is that alcedo is not running, ask the user to start alcedo

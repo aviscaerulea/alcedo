@@ -42,16 +42,17 @@ WM_CLOSE, WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH = 0x10, 0x0C, 0x0D, 0x0E
 WM_KEYDOWN, WM_CHAR, WM_SYSKEYDOWN, WM_COMMAND, WM_HOTKEY = 0x100, 0x102, 0x104, 0x111, 0x312
 WM_SETFOCUS, WM_KILLFOCUS = 0x7, 0x8
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP = 0x201, 0x202, 0x204, 0x205
+WM_ACTIVATE, WM_MOUSEACTIVATE, MA_NOACTIVATE, WM_NCLBUTTONDOWN, VK_F2 = 0x6, 0x21, 3, 0xA1, 0x71
 WM_COPYDATA, WM_CONTEXTMENU, NIN_SELECT, WM_MOUSEMOVE = 0x4A, 0x7B, 0x400, 0x200
 LB_GETTEXT, LB_GETTEXTLEN, LB_GETCOUNT, LB_SETCURSEL, LB_GETCURSEL = 0x189, 0x18A, 0x18B, 0x186, 0x188
 LB_GETITEMHEIGHT, LB_GETTOPINDEX, TTM_GETTEXT = 0x1A1, 0x18E, 0x438
 CB_SETCURSEL, CBN_SELCHANGE = 0x14E, 1
 EM_SETSEL = 0xB1
-VK_RETURN, VK_CONTROL, VK_ESCAPE, VK_DOWN = 0x0D, 0x11, 0x1B, 0x28
+VK_RETURN, VK_CONTROL, VK_ESCAPE, VK_DOWN, VK_HOME, VK_F1 = 0x0D, 0x11, 0x1B, 0x28, 0x24, 0x70
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
 ROOTS, STATUS, UPDATE, EXCLUSIONS, EXCLUSION_REMOVE, KIND, TEXT, EXCLUSION_ADD, COUNT = 10, 13, 14, 20, 21, 22, 23, 24, 26
 OTHER_INTERVAL, HOTKEY, STARTUP, MESSAGE, SAVE, BM_CLICK = 31, 32, 33, 34, 1, 0xF5
-UPDATE_PLACE, LOCAL_INTERVAL, COLOR, REFLECT, SEARCH_DELAY = 15, 30, 37, 45, 46
+UPDATE_PLACE, LOCAL_INTERVAL, COLOR, REFLECT, SEARCH_DELAY, SHOW_MARKS = 15, 30, 37, 45, 46, 47
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 user = C.WinDLL("user32", use_last_error=True)
@@ -78,6 +79,8 @@ for library, name, arguments, result in [
     (gdi, "CreateCompatibleDC", [W.HDC], W.HDC),
     (gdi, "CreateCompatibleBitmap", [W.HDC, C.c_int, C.c_int], W.HBITMAP),
     (gdi, "SelectObject", [W.HDC, W.HGDIOBJ], W.HGDIOBJ),
+    (gdi, "DeleteObject", [W.HGDIOBJ], W.BOOL),
+    (gdi, "DeleteDC", [W.HDC], W.BOOL),
     (gdi, "GetDIBits", [W.HDC, W.HBITMAP, W.UINT, W.UINT, C.c_void_p, C.c_void_p, W.UINT], C.c_int),
     (user, "GetParent", [W.HWND], W.HWND),
     (kernel, "VirtualAllocEx", [W.HANDLE, C.c_void_p, C.c_size_t, W.DWORD, W.DWORD], C.c_void_p),
@@ -320,6 +323,26 @@ class App:
         assert kernel.ReadProcessMemory(self.process, place + 128, text, 2000, None), C.get_last_error()
         return text.value
 
+    def scale(self):
+        """画面の拡大率"""
+        area = area_of(self.bar)
+        return (area.right - area.left) / 760
+
+    def marks(self):
+        """ダークの配色での、除外の下線がある横の位置と、その下に文字があるか"""
+        width, _, raw = capture(self.bar)
+        top = area_of(self.edit).bottom - area_of(self.bar).top
+        line = raw[top * width * 4:(top + 1) * width * 4]
+        below = raw[(top + int(2 * self.scale())) * width * 4:(int(58 * self.scale()) - 1) * width * 4]
+        pixels = lambda part: [part[at:at + 3] for at in range(0, len(part), 4)]
+        return [x for x, pixel in enumerate(pixels(line)) if pixel == b"\x87\x8f\xff"], set(pixels(below)) != {b"\x26\x24\x24"}
+
+    def help(self):
+        """ヘルプを表示しているか"""
+        window = user.FindWindowExW(None, None, "alcedo-help", None)
+        assert window, f"ヘルプのウィンドウがない。alcedo が終了したか：{self.exited(1)}"
+        return bool(user.GetWindowLongW(W.HWND(window), -16) & 0x10000000)
+
     def exited(self, limit=8):
         """プロセスの終了の待機"""
         return kernel.WaitForSingleObject(self.process, int(limit * 1000)) == 0
@@ -363,23 +386,32 @@ class Form:
         assert until(lambda: not user.IsWindow(W.HWND(self.window)))
 
 
-def shoot(window, name):
-    """画面の画像の保存"""
-    if not (folder := os.environ.get("ALCEDO_SHOTS")):
-        return
+def capture(window):
+    """ウィンドウの幅、高さと、左上からの画素（1 画素は青、緑、赤、余りの 4 バイト）"""
     area = W.RECT()
     user.GetWindowRect(W.HWND(window), C.byref(area))
     width, height = area.right - area.left, area.bottom - area.top
     source = user.GetWindowDC(window)
     target = gdi.CreateCompatibleDC(source)
     bitmap = gdi.CreateCompatibleBitmap(source, width, height)
-    gdi.SelectObject(target, bitmap)
+    before = gdi.SelectObject(target, bitmap)
     user.PrintWindow(window, target, 2)
     header = C.create_string_buffer(struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, *[0] * 6) + bytes(16))
     pixels = C.create_string_buffer(width * height * 4)
     gdi.GetDIBits(target, bitmap, 0, height, pixels, header, 0)
+    gdi.SelectObject(target, before)
+    gdi.DeleteObject(bitmap)
+    gdi.DeleteDC(target)
     user.ReleaseDC(window, source)
-    raw, rows = pixels.raw, bytearray()
+    return width, height, pixels.raw
+
+
+def shoot(window, name):
+    """画面の画像の保存"""
+    if not (folder := os.environ.get("ALCEDO_SHOTS")):
+        return
+    width, height, raw = capture(window)
+    rows = bytearray()
     for y in range(height):
         row = raw[y * width * 4:(y + 1) * width * 4]
         rows += b"\0" + bytes(value for x in range(0, len(row), 4) for value in (row[x + 2], row[x + 1], row[x]))
@@ -387,6 +419,13 @@ def shoot(window, name):
     size = chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
     image = b"\x89PNG\r\n\x1a\n" + size + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b"")
     Path(folder, f"{SCENE}-{name}.png").write_bytes(image)
+
+
+def area_of(window):
+    """ウィンドウの範囲（画面の座標）"""
+    area = W.RECT()
+    user.GetWindowRect(W.HWND(window), C.byref(area))
+    return area
 
 
 def put(*names, text=""):
@@ -420,8 +459,7 @@ def scene_bar():
     app = App().ready()
     assert not app.visible(), "BAR-1: 起動しただけで表示した"
     app.show()
-    area, work = W.RECT(), W.RECT()
-    user.GetWindowRect(W.HWND(app.bar), C.byref(area))
+    area, work = area_of(app.bar), W.RECT()
     user.SystemParametersInfoW(0x30, 0, C.byref(work), 0)
     middle = (area.left + area.right) / 2, (area.top + area.bottom) / 2
     assert abs(middle[0] - (work.left + work.right) / 2) < 3, "BAR-1: 左右の中央にない"
@@ -504,6 +542,137 @@ def scene_delay():
     app.reopen()
     app.type("alcedomark-a")
     assert until(app.items, 0.6), "SET-2: 保存した時間を使わない"
+
+
+def scene_query():
+    """FND-6〜FND-12、BAR-18〜BAR-20、CLI-1、CLI-5：除外、まとまり、除外の下線"""
+    put("ほげ.txt", "ほげ ふが.txt", "ふが ほげ.txt", "ほげ-ふが.txt", "-ほげ.txt", "ーほげ.txt")
+    put("録画/ほげ.txt", "録画メモ ほげ.txt", "docs/old/ほげ.txt", "docs/new/ほげ.txt")
+    configure(top='close_on_blur = false\ncolor = "dark"')
+    app = App().ready()
+    app.show()
+    plain = ["ほげ.txt", "-ほげ.txt", "ーほげ.txt"]
+    for text, expected in [
+        ("ほげ ふが", ["ほげ ふが.txt", "ふが ほげ.txt", "ほげ-ふが.txt"]),
+        ('"ほげ ふが"', ["ほげ ふが.txt"]),
+        ('"ほげ ふが', ["ほげ ふが.txt"]),
+        ("ほげ -ふが -docs -録画", plain),
+        ('ほげ -"ほげ ふが" -docs -録画', [*plain, "ふが ほげ.txt", "ほげ-ふが.txt"]),
+        ('"-ほげ"', ["-ほげ.txt"]),
+        ("ほげ-ふが", ["ほげ-ふが.txt"]),
+        ('"ほげ" -docs\\old docs', ["docs\\new\\ほげ.txt"]),
+        ("-ほげ", []),
+        ("ほげ -ほげ", []),
+        ("ほげ ?写真 -docs -録画 -ふが", plain),
+    ]:
+        app.finds('"ーほげ"', ["ーほげ.txt"])
+        app.type(text)
+        paths = sorted(f"{TOP}\\{name}" for name in expected)
+        assert until(lambda: sorted(app.items()) == paths), f"FND-6〜FND-12: {text}: {app.items()} != {paths}"
+
+    run = lambda *words: subprocess.run([EXE.with_name("alcedo-cli.exe"), *words], capture_output=True, text=True, encoding="utf-8")
+    for words in [['"ほげ ふが"'], ["ほげ", "-ふが"]]:
+        app.finds('"ーほげ"', ["ーほげ.txt"])
+        app.type(" ".join(words))
+        found = run(*words).stdout.splitlines()
+        assert found and until(lambda: app.items() == found), f"CLI-1: 検索バーと違う：{words}: {found} != {app.items()}"
+    refused = run("ほげ", "?写真")
+    assert refused.returncode == 2 and not refused.stdout and "?写真" in refused.stderr, f"CLI-5: {refused}"
+
+    app.type("ほげ -ふが")
+    assert until(lambda: app.marks()[0]), "BAR-18: 除外に下線が出ない"
+    places, has_label = app.marks()
+    assert len(places) < places[-1] - places[0] + 1, "BAR-18: 破線になっていない"
+    assert has_label, "BAR-19: 「除く」が出ない"
+    shoot(app.bar, "marks")
+    for text in ["ほげ ふが", 'ほげ "-ふが"', "ほげ -", "2026-11-22"]:
+        app.type("ほげ -ふが")
+        assert until(lambda: app.marks()[0])
+        app.type(text)
+        assert until(lambda: app.marks() == ([], False)), f"BAR-18: 除外でないのに下線が出る：{text}"
+    app.type("ほげ" * 30 + " -ふが")
+    left, right = (getattr(area_of(app.edit), side) - area_of(app.bar).left for side in ("left", "right"))
+    near_end = lambda: (at := app.marks()[0]) and right - 30 * app.scale() < at[-1] < right and at[0] >= left
+    assert until(near_end), f"BAR-18: 横に流れた文字に合わない：{app.marks()[0]}、{left}〜{right}"
+    shoot(app.bar, "marks-long")
+    app.key(VK_HOME)
+    assert until(lambda: app.marks() == ([], False)), "BAR-18: 先頭へ戻しても下線が残る"
+    app.type("ほげ -ふが")
+    assert until(lambda: app.marks()[1])
+    form = app.settings()
+    form.click(SHOW_MARKS)
+    form.click(SAVE)
+    assert saved()["show_marks"] is False, "BAR-20: 設定を保存しない"
+    assert until(lambda: app.marks()[0] and not app.marks()[1]), "BAR-20: 文字が消えないか、下線まで消えた"
+    form.close()
+    app.key(VK_ESCAPE)
+    assert until(lambda: not app.visible())
+    app.show()
+    assert until(lambda: app.marks() == ([], False)), "BAR-18: 閉じる前の下線が残っている"
+
+
+def scene_help():
+    """HLP-1〜HLP-3：検索条件の書き方のヘルプ"""
+    put("ほげ.txt")
+    configure(top='close_on_blur = false\ncolor = "dark"')
+    app = App().ready()
+    app.show()
+    scale = app.scale()
+    icon = round(29 * scale) << 16 | round((760 - 28) * scale)
+    press = lambda window, place, message=WM_LBUTTONDOWN: user.PostMessageW(window, message, 0, place)
+    opened, closed = (lambda: app.help()), (lambda: not app.help())
+    window = user.FindWindowExW(None, None, "alcedo-help", None)
+    assert closed(), "HLP-1: 検索バーと一緒にヘルプが開いた"
+
+    press(app.bar, icon)
+    assert until(opened), "HLP-2: アイコンのクリックで開かない"
+    bar, place, work = area_of(app.bar), area_of(window), W.RECT()
+    user.SystemParametersInfoW(0x30, 0, C.byref(work), 0)
+    assert place.top >= bar.top + int(58 * scale) and place.right < bar.right, "HLP-2: 検索バーに重なる"
+    assert place.bottom <= work.bottom and place.bottom > bar.bottom, "HLP-2: 画面に収まらない"
+    shoot(window, "dark")
+    press(app.bar, icon)
+    assert until(closed), "HLP-3: アイコンのクリックで閉じない"
+
+    def check(name, act):
+        app.key(VK_F1)
+        assert until(opened), f"HLP-2: F1 で開かない（{name}の前）"
+        act()
+        assert until(closed), f"HLP-3: {name}で閉じない"
+        assert app.visible(), f"HLP-3: {name}で検索バーまで閉じた"
+
+    check("F1", lambda: app.key(VK_F1))
+    check("Esc", lambda: app.key(VK_ESCAPE))
+    check("文字の入力", lambda: app.type("ほげ"))
+    assert until(app.items)
+    check("入力欄のクリック", lambda: press(app.edit, 5 << 16 | 5))
+    check("一覧のクリック", lambda: press(app.list, 5 << 16 | 20, WM_RBUTTONDOWN))
+    check("一覧のスクロールバーのクリック", lambda: press(app.list, 0, WM_NCLBUTTONDOWN))
+    check("検索バーの余白のクリック", lambda: press(app.bar, 5 << 16 | 5))
+    check("ほかのウィンドウへの切り替え", lambda: user.PostMessageW(app.bar, WM_ACTIVATE, 0, 0))
+
+    user.PostMessageW(app.bar, WM_ACTIVATE, 1, 0)
+    renaming = lambda: user.GetWindowLongW(W.HWND(user.GetDlgItem(app.bar, 102)), -16) & 0x10000000
+    app.key(VK_F2)
+    assert until(renaming)
+    press(app.bar, icon)
+    assert until(opened) and not renaming(), "HLP-2: 名前を変える欄が残り、Esc がヘルプに届かない"
+    app.key(VK_ESCAPE)
+    assert until(closed)
+    app.key(VK_F2)
+    assert until(renaming)
+    user.PostMessageW(user.GetDlgItem(app.bar, 102), WM_KEYDOWN, VK_F1, 0)
+    assert until(opened), "HLP-2: 名前を変える欄での F1 で開かない"
+    app.key(VK_ESCAPE)
+    assert until(closed)
+    app.key(VK_F1)
+    assert until(opened)
+    shoot(app.bar, "opened")
+    assert user.SendMessageW(window, WM_MOUSEACTIVATE, app.bar, 1) == MA_NOACTIVATE, "HLP-2: 入力欄の選択が移る"
+    press(window, 50 << 16 | 50)
+    assert not until(closed, 0.3), "HLP-3: ヘルプの中のクリックで閉じた"
+    user.PostMessageW(app.bar, WM_HOTKEY, 1, 0)
+    assert until(lambda: not app.visible() and closed()), "HLP-3: 検索バーを閉じてもヘルプが残る"
 
 
 def scene_open():

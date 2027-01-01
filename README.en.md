@@ -16,6 +16,7 @@ Even with about 1.4 million files, it uses no more than 150 MB of memory.
 - Results as you type: sorts and shows the results when you type
 - Search that ignores differences in notation: treats full-width and half-width, upper and lower case, and hiragana and katakana as the same characters
 - Narrowing that also uses folder names: narrows by parts of folder and file names when you type several words such as `design quote`
+- Exclusions and phrases: leaves out items that contain a word when you type `-draft`, and matches the exact sequence, spaces included, when you use `"`
 - Reflects file changes: shows files in searches shortly after you create or rename them
 - Frequently used items first: puts items you have opened before, and apps, near the top
 - Actions from the results: lets you choose copy, rename, delete, or the standard Windows menu when you right-click
@@ -89,6 +90,16 @@ Press `Alt + Space` to open the search bar.
 Then type part of the name you are looking for.
 Separate words with spaces to show only items that contain all of them.
 
+| Example | What it finds |
+| --- | --- |
+| `quote 2026` | Items that contain both "quote" and "2026", in any order |
+| `"quote 2026"` | Items that contain "quote 2026" exactly in this sequence, including the space |
+| `quote -draft` | Items that contain "quote", without those that have "draft" in their name or folder names |
+| `"-draft"` | Items that contain the text "-draft" |
+
+Exclusions are marked with a red dashed line and "除く" (exclude).
+To see these rules at any time, click the icon at the right end of the search bar or press `F1`.
+
 | Key | Action |
 | --- | --- |
 | `↑` `↓` | Select a result |
@@ -99,6 +110,7 @@ Separate words with spaces to show only items that contain all of them.
 | `Alt + Delete` | Move to the Recycle Bin |
 | `Alt + X`, right-click | Show the action menu (exclusion is also here) |
 | `Ctrl + Z` | Undo an exclusion right after making it |
+| `F1` | Show or hide how to write search conditions |
 | `Esc` | Close |
 
 ### Command line and AI agents
@@ -109,6 +121,14 @@ It shows up to 50 results; add `--limit <count>` to change this to any number fr
 
 ```powershell
 alcedo-cli design quote
+```
+
+Exclusions and `"` work the same way as in the search bar.
+To use `"` in PowerShell 7, enclose the whole term in `'`.
+
+```powershell
+alcedo-cli quote -draft
+alcedo-cli '"quote 2026"'
 ```
 
 If you installed from the ZIP, run it with `& "$env:ProgramFiles\alcedo\alcedo-cli.exe"` in place of `alcedo-cli`.
@@ -129,7 +149,7 @@ Click the icon in the notification area to open the settings window.
 You can mainly change the following.
 
 - Places to search, what to exclude, and how file changes are reflected (detect and reflect together, or reflect at a fixed interval)
-- The number of results shown at once, the spacing between results, and the color theme (light or dark)
+- The number of results shown at once, the spacing between results, the color theme (light or dark), and whether "除く" (exclude) appears under exclusions
 - The delay between typing and searching (100 ms by default; 0 searches immediately on every keystroke)
 - The monitor that shows the search bar, when the search bar closes, the shortcut key, and whether to start with Windows
 

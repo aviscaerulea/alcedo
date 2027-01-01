@@ -1,15 +1,17 @@
 //! 検索バー。
 
+use crate::ui::help::Help;
 use crate::ui::icons::{Icons, Loaded};
 use crate::ui::menu::{self, Action};
 use crate::ui::shell::{self, IconKey, SystemMenu};
-use crate::ui::theme::{Theme, buffered, font};
+use crate::ui::theme::{Theme, buffered, dashes, draw, fill, font, text_width};
 use crate::ui::tray::{self, Tray};
 use crate::ui::{Target, settings, take, wide};
 use alcedo::engine::{Change, Engine, Exclusion, Found};
 use alcedo::notices::{self, Notices};
 use alcedo::release;
 use alcedo::scope::extension;
+use alcedo::search::{Input, Mark, MarkKind};
 use alcedo::settings::Hotkey;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -71,6 +73,11 @@ const INPUT_FONT: i32 = 22;
 const NAME_FONT: i32 = 16;
 const PATH_FONT: i32 = 13;
 const GLYPH_FONT: i32 = 20;
+const MARK_FONT: i32 = 9;
+const MARK_LINE: i32 = 2;
+const HELP_SIZE: i32 = 28;
+const HELP_RIGHT: i32 = 14;
+const HELP_GAP: i32 = 8;
 
 const MENU_SETTINGS: usize = 1;
 const MENU_QUIT: usize = 2;
@@ -95,6 +102,7 @@ struct Fonts {
     name: HFONT,
     path: HFONT,
     glyph: HFONT,
+    mark: HFONT,
 }
 
 /// 検索バーの状態。
@@ -112,6 +120,11 @@ pub struct Bar {
     pressed: RefCell<Option<Found>>,
     results: RefCell<Vec<Found>>,
     note: RefCell<Option<String>>,
+    marks: RefCell<Vec<Mark>>,
+    shows_marks: Cell<bool>,
+    text_left: Cell<i32>,
+    help: &'static Help,
+    is_on_help: Cell<bool>,
     undoable: RefCell<Option<Exclusion>>,
     key_handled: Cell<bool>,
     icons: Icons,
@@ -237,6 +250,11 @@ impl Bar {
                 pressed: RefCell::default(),
                 results: RefCell::default(),
                 note: RefCell::default(),
+                marks: RefCell::default(),
+                shows_marks: Cell::new(settings.show_marks),
+                text_left: Cell::new(0),
+                help: Help::create(window, theme)?,
+                is_on_help: Cell::new(false),
                 undoable: RefCell::new(None),
                 key_handled: Cell::new(false),
                 icons: Icons::new(target, WM_ICON),
@@ -398,6 +416,7 @@ impl Bar {
             let (mut dpi, mut dpi_y) = (96, 96);
             let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
             self.gap.set(settings.row_gap as i32);
+            self.shows_marks.set(settings.show_marks);
             self.use_dpi(dpi);
             let work = info.rcWork;
             let width = self.scale(WIDTH).min(work.right - work.left);
@@ -442,11 +461,15 @@ impl Bar {
             self.theme.set(theme);
             self.use_theme();
             self.redraw();
+            if self.help.is_open() {
+                self.open_help();
+            }
         }
     }
 
     /// 検索バーを閉じる処理。
     fn hide(&self) {
+        self.help.close();
         self.shown.set(false);
         self.engine.set_shown(false);
         // SAFETY: 自分のウィンドウだけを渡す。
@@ -678,13 +701,132 @@ impl Bar {
         unsafe {
             let mut area = RECT::default();
             let _ = GetClientRect(self.window, &mut area);
-            let height = self.scale(INPUT_FONT) * 3 / 2;
-            let left = self.scale(TEXT_LEFT);
-            let top = (self.scale(BAR_HEIGHT) - height) / 2;
-            let width = area.right - left - self.scale(MARGIN);
-            place(self.edit, left, top, width, height);
+            let input = self.input_place(area.right);
+            place(
+                self.edit,
+                input.left,
+                input.top,
+                input.right - input.left,
+                input.bottom - input.top,
+            );
             let top = self.scale(BAR_HEIGHT);
             place(self.list, 0, top, area.right, self.list_height());
+        }
+    }
+
+    /// 入力欄の位置。`right` は検索バーの右端とする。
+    fn input_place(&self, right: i32) -> RECT {
+        let height = self.scale(INPUT_FONT) * 3 / 2;
+        let top = (self.scale(BAR_HEIGHT) - height) / 2;
+        RECT {
+            left: self.scale(TEXT_LEFT),
+            top,
+            right: self.help_place(right).left - self.scale(HELP_GAP),
+            bottom: top + height,
+        }
+    }
+
+    /// ヘルプのアイコンの位置。`right` は検索バーの右端とする。
+    fn help_place(&self, right: i32) -> RECT {
+        let size = self.scale(HELP_SIZE);
+        let top = (self.scale(BAR_HEIGHT) - size) / 2;
+        let right = right - self.scale(HELP_RIGHT);
+        RECT {
+            left: right - size,
+            top,
+            right,
+            bottom: top + size,
+        }
+    }
+
+    /// 検索バーの中の範囲の、次の描画での描き直し。
+    fn repaint(&self, area: RECT) {
+        let flags = RDW_INVALIDATE | RDW_NOERASE | RDW_NOCHILDREN;
+        // SAFETY: 自分のウィンドウと、呼び出しの間有効な値だけを渡す。
+        let _ = unsafe { RedrawWindow(Some(self.window), Some(&area), None, flags) };
+    }
+
+    /// 検索バーの幅。
+    fn width(&self) -> i32 {
+        let mut area = RECT::default();
+        // SAFETY: 自分のウィンドウと、呼び出しの間有効な受け取り先だけを渡す。
+        let _ = unsafe { GetClientRect(self.window, &mut area) };
+        area.right
+    }
+
+    /// 入力に合わせた、検索条件の下線の差し替え。
+    fn use_marks(&self) {
+        let mut marks = Input::new(&self.text()).marks;
+        marks.retain(|mark| mark.kind == MarkKind::Exclude);
+        if !marks.is_empty() || !self.marks.borrow().is_empty() {
+            self.marks.replace(marks);
+            self.repaint_marks();
+        }
+    }
+
+    /// 入力欄が横に流れた後の、検索条件の下線の描き直し。
+    fn follow_text(&self) {
+        if !self.marks.borrow().is_empty() {
+            let left = self.letter_left(0);
+            if self.text_left.replace(left) != left {
+                self.repaint_marks();
+            }
+        }
+    }
+
+    /// 検索条件の下線の描き直し。
+    fn repaint_marks(&self) {
+        let input = self.input_place(self.width());
+        self.repaint(RECT {
+            top: input.bottom,
+            bottom: self.scale(BAR_HEIGHT),
+            ..input
+        });
+    }
+
+    /// 入力欄の `at` 番目の文字の、入力欄の中での左端。
+    fn letter_left(&self, at: usize) -> i32 {
+        // SAFETY: 自分の子ウィンドウだけを渡す。
+        let place = unsafe { SendMessageW(self.edit, EM_POSFROMCHAR, Some(WPARAM(at)), None) };
+        point(LPARAM(place.0)).x
+    }
+
+    /// ヘルプの表示。
+    fn open_help(&self) {
+        self.end_rename();
+        self.help
+            .open(self.window, self.fonts.borrow().dpi, self.theme.get());
+        self.repaint(self.help_place(self.width()));
+    }
+
+    /// ヘルプを閉じる処理。閉じたとき `true` を返す。
+    fn close_help(&self) -> bool {
+        let is_open = self.help.is_open();
+        if is_open {
+            self.help.close();
+            self.repaint(self.help_place(self.width()));
+        }
+        is_open
+    }
+
+    /// ヘルプの開閉。
+    fn toggle_help(&self) {
+        if !self.close_help() {
+            self.open_help();
+        }
+    }
+
+    /// 検索バーの中の `at` がヘルプのアイコンの上かの判定。
+    fn is_help_at(&self, at: POINT) -> bool {
+        let place = self.help_place(self.width());
+        // SAFETY: 呼び出しの間有効な値だけを渡す。
+        unsafe { PtInRect(&place, at) }.as_bool()
+    }
+
+    /// マウスがヘルプのアイコンに載ったか離れたかの反映。
+    fn hover(&self, is_on_help: bool) {
+        if self.is_on_help.replace(is_on_help) != is_on_help {
+            self.repaint(self.help_place(self.width()));
         }
     }
 
@@ -868,6 +1010,7 @@ impl Bar {
         let Some(path) = self.selected_path() else {
             return;
         };
+        self.close_help();
         let name = path.rsplit('\\').next().unwrap_or(&path);
         let stem = match self.selected() {
             Some(Found::File { folder: false, .. }) => name.rsplit_once('.').map(|(stem, _)| stem),
@@ -1148,7 +1291,12 @@ impl Bar {
             return true;
         }
         match key {
-            VK_ESCAPE => self.hide(),
+            VK_ESCAPE => {
+                if !self.close_help() {
+                    self.hide();
+                }
+            }
+            VK_F1 => self.toggle_help(),
             VK_RETURN if control => self.reveal_selected(),
             VK_RETURN => self.open_selected(),
             VK_UP => self.move_selection(-1),
@@ -1238,18 +1386,15 @@ impl Bar {
             };
             draw(canvas, "\u{E721}", bar, fonts.glyph, theme.muted, DT_LEFT);
             if area.bottom > bar.bottom {
-                let line = CreateSolidBrush(theme.line);
-                FillRect(
-                    canvas,
-                    &RECT {
-                        top: bar.bottom - 1,
-                        bottom: bar.bottom,
-                        ..area
-                    },
-                    line,
-                );
-                let _ = DeleteObject(line.into());
+                let line = RECT {
+                    top: bar.bottom - 1,
+                    bottom: bar.bottom,
+                    ..area
+                };
+                fill(canvas, &line, theme.line);
             }
+            self.paint_help_icon(canvas, self.help_place(area.right));
+            self.paint_marks(canvas, self.input_place(area.right));
             if let Some(note) = &*self.note.borrow() {
                 let top = bar.bottom + self.list_height();
                 let place = RECT {
@@ -1260,6 +1405,75 @@ impl Bar {
                 };
                 draw(canvas, note, place, fonts.path, theme.muted, DT_LEFT);
             }
+        }
+    }
+
+    /// ヘルプのアイコンの描画。
+    fn paint_help_icon(&self, canvas: HDC, place: RECT) {
+        // SAFETY: 渡された描画先に、アイコンの範囲だけを描き、選択したものは元に戻す。
+        unsafe {
+            if self.is_on_help.get() || self.help.is_open() {
+                let pen = SelectObject(canvas, GetStockObject(NULL_PEN));
+                let brush = SelectObject(canvas, self.brushes.get().1.into());
+                let round = self.scale(8);
+                // 枠線のない図形は、右と下が 1 画素ずつ狭くなる。
+                let (right, bottom) = (place.right + 1, place.bottom + 1);
+                let _ = RoundRect(canvas, place.left, place.top, right, bottom, round, round);
+                SelectObject(canvas, brush);
+                SelectObject(canvas, pen);
+            }
+            let glyph = self.fonts.borrow().glyph;
+            let color = self.theme.get().muted;
+            draw(canvas, "\u{E9CE}", place, glyph, color, DT_CENTER);
+        }
+    }
+
+    /// 検索条件の下線と、種類を示す小さな文字の描画。`input` は入力欄の位置とする。
+    fn paint_marks(&self, canvas: HDC, input: RECT) {
+        let marks = self.marks.borrow();
+        if marks.is_empty() {
+            return;
+        }
+        let units: Vec<u16> = self.text().encode_utf16().collect();
+        let fonts = self.fonts.borrow();
+        let color = self.theme.get().exclude;
+        let line = input.bottom + self.scale(MARK_LINE);
+        self.text_left.set(self.letter_left(0));
+        // SAFETY: 渡された描画先に、入力欄の左右の端の間だけを描き、切り取りは元に戻す。
+        unsafe {
+            let saved = SaveDC(canvas);
+            IntersectClipRect(
+                canvas,
+                input.left,
+                input.bottom,
+                input.right,
+                self.scale(BAR_HEIGHT),
+            );
+            for Mark { range, .. } in &*marks {
+                let right = if range.end < units.len() {
+                    self.letter_left(range.end)
+                } else {
+                    let last = last_letter(&units);
+                    let width = text_width(canvas, &units[last..], fonts.input);
+                    self.letter_left(last) + width
+                };
+                let underline = RECT {
+                    left: input.left + self.letter_left(range.start),
+                    top: input.bottom,
+                    right: input.left + right,
+                    bottom: line,
+                };
+                dashes(canvas, underline, fonts.dpi, color);
+                if self.shows_marks.get() {
+                    let label = RECT {
+                        top: line,
+                        bottom: line + self.scale(MARK_FONT),
+                        ..underline
+                    };
+                    draw(canvas, "除く", label, fonts.mark, color, DT_NOCLIP);
+                }
+            }
+            let _ = RestoreDC(canvas, saved);
         }
     }
 
@@ -1377,44 +1591,21 @@ impl Fonts {
         let size = |height: i32| height * dpi as i32 / 96;
         Fonts {
             dpi,
-            input: font("Yu Gothic UI", size(INPUT_FONT)),
-            name: font("Yu Gothic UI", size(NAME_FONT)),
-            path: font("Yu Gothic UI", size(PATH_FONT)),
-            glyph: font("Segoe Fluent Icons", size(GLYPH_FONT)),
+            input: font("Yu Gothic UI", size(INPUT_FONT), FW_NORMAL),
+            name: font("Yu Gothic UI", size(NAME_FONT), FW_NORMAL),
+            path: font("Yu Gothic UI", size(PATH_FONT), FW_NORMAL),
+            glyph: font("Segoe Fluent Icons", size(GLYPH_FONT), FW_NORMAL),
+            mark: font("Yu Gothic UI", size(MARK_FONT), FW_BOLD),
         }
     }
 }
 
 impl Drop for Fonts {
     fn drop(&mut self) {
-        for font in [self.input, self.name, self.path, self.glyph] {
+        for font in [self.input, self.name, self.path, self.glyph, self.mark] {
             // SAFETY: 自分で作ったフォントを、ここで 1 回だけ破棄する。
             let _ = unsafe { DeleteObject(font.into()) };
         }
-    }
-}
-
-/// 1 行の文字の描画。
-fn draw(
-    canvas: HDC,
-    text: &str,
-    mut place: RECT,
-    font: HFONT,
-    color: windows::Win32::Foundation::COLORREF,
-    flags: DRAW_TEXT_FORMAT,
-) {
-    let mut units: Vec<u16> = text.encode_utf16().collect();
-    // SAFETY: 呼び出し元が渡す有効な描画先とフォントだけを使い、選択したフォントは元に戻す。
-    unsafe {
-        let old = SelectObject(canvas, font.into());
-        SetTextColor(canvas, color);
-        DrawTextW(
-            canvas,
-            &mut units,
-            &mut place,
-            flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-        );
-        SelectObject(canvas, old);
     }
 }
 
@@ -1496,15 +1687,26 @@ fn is_down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(key.0 as i32) < 0 }
 }
 
-/// 押し続けたキーによる、開く操作、フォルダーの中での表示、削除の繰り返しかの判定。
+/// 押し続けたキーによる、開く操作、フォルダーの中での表示、削除、閉じる操作、ヘルプの開閉の繰り返しかの判定。
 ///
-/// 1 件目の後に選ばれた別の結果まで操作しないように、繰り返しの分は実行しない。
+/// 1 件目の後に選ばれた別の結果や、ヘルプの下の検索バーまで操作しないように、繰り返しの分は実行しない。
 fn is_held_action(message: u32, key: u16, lparam: isize) -> bool {
     let is_action = matches!(
         (message, VIRTUAL_KEY(key)),
-        (WM_SYSKEYDOWN, VK_DELETE) | (WM_KEYDOWN, VK_RETURN)
+        (WM_SYSKEYDOWN, VK_DELETE) | (WM_KEYDOWN, VK_RETURN | VK_ESCAPE | VK_F1)
     );
     is_action && lparam & REPEATED != 0
+}
+
+/// 最後の文字が始まる位置。2 つ分の単位で表す文字は、1 文字として数える。
+fn last_letter(units: &[u16]) -> usize {
+    let is_second = |unit: &u16| (0xDC00..0xE000).contains(unit);
+    let size = if units.last().is_some_and(is_second) {
+        2
+    } else {
+        1
+    };
+    units.len().saturating_sub(size)
 }
 
 /// 下位 16 ビットの値。
@@ -1550,6 +1752,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_ACTIVATE if low(wparam.0 as isize) == WA_INACTIVE => {
             bar.active.set(false);
+            bar.close_help();
             let stays = bar.busy.get() || bar.stays.get() || !bar.engine.settings().close_on_blur;
             if !stays && bar.is_visible() {
                 bar.hide();
@@ -1564,6 +1767,8 @@ unsafe extern "system" fn window_proc(
         WM_COMMAND
             if low(wparam.0 as isize) == EDIT_ID as u32 && wparam.0 as u32 >> 16 == EN_CHANGE =>
         {
+            bar.use_marks();
+            bar.close_help();
             if bar.is_visible() {
                 bar.undoable.replace(None);
                 bar.keeps.set(false);
@@ -1613,6 +1818,22 @@ unsafe extern "system" fn window_proc(
             if let Some(change) = unsafe { notices::read(wparam, lparam) } {
                 bar.notice(change);
             }
+        }
+        WM_MOUSEMOVE => {
+            bar.hover(bar.is_help_at(point(lparam)));
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: window,
+                ..Default::default()
+            };
+            // SAFETY: 自分のウィンドウを指す、呼び出しの間有効な値だけを渡す。
+            let _ = unsafe { TrackMouseEvent(&mut track) };
+        }
+        WM_MOUSELEAVE => bar.hover(false),
+        WM_LBUTTONDOWN if bar.is_help_at(point(lparam)) => bar.toggle_help(),
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+            bar.close_help();
         }
         WM_SETTINGCHANGE => bar.refresh_theme(),
         WM_TRAY => match low(lparam.0) {
@@ -1687,7 +1908,9 @@ unsafe extern "system" fn edit_proc(
                 return LRESULT(0);
             }
             // SAFETY: 受け取った引数をそのまま渡す。
-            unsafe { DefSubclassProc(window, message, wparam, lparam) }
+            let result = unsafe { DefSubclassProc(window, message, wparam, lparam) };
+            bar.follow_text();
+            result
         }
         WM_CONTEXTMENU if lparam.0 == -1 => {
             bar.open_menu(None);
@@ -1696,6 +1919,15 @@ unsafe extern "system" fn edit_proc(
         WM_SYSCHAR => LRESULT(0),
         WM_CHAR if matches!(wparam.0, ENTER | ESCAPE | CONTROL_ENTER) => LRESULT(0),
         WM_CHAR if wparam.0 == UNDO && bar.key_handled.get() => LRESULT(0),
+        WM_CHAR | WM_MOUSEMOVE | WM_TIMER | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+            if matches!(message, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+                bar.close_help();
+            }
+            // SAFETY: 受け取った引数をそのまま渡す。
+            let result = unsafe { DefSubclassProc(window, message, wparam, lparam) };
+            bar.follow_text();
+            result
+        }
         // SAFETY: 受け取った引数をそのまま渡す。
         _ => unsafe { DefSubclassProc(window, message, wparam, lparam) },
     }
@@ -1714,13 +1946,20 @@ unsafe extern "system" fn list_proc(
     let bar = unsafe { &*(bar as *const Bar) };
     match message {
         WM_LBUTTONDOWN => {
+            bar.close_help();
             let pressed = bar.select_at(lparam).then(|| bar.selected()).flatten();
             bar.pressed.replace(pressed);
             LRESULT(0)
         }
         WM_RBUTTONDOWN => {
+            bar.close_help();
             bar.select_at(lparam);
             LRESULT(0)
+        }
+        WM_MBUTTONDOWN | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN | WM_NCMBUTTONDOWN => {
+            bar.close_help();
+            // SAFETY: 受け取った引数をそのまま渡す。
+            unsafe { DefSubclassProc(window, message, wparam, lparam) }
         }
         // 離すまでの間に一覧が変わっても、押したときの結果を開く。
         WM_LBUTTONUP => {
@@ -1774,6 +2013,7 @@ unsafe extern "system" fn rename_proc(
     match message {
         WM_KEYDOWN if wparam.0 == ENTER => bar.finish_rename(),
         WM_KEYDOWN if wparam.0 == ESCAPE => bar.end_rename(),
+        WM_KEYDOWN if wparam.0 == VK_F1.0 as usize => bar.open_help(),
         WM_CHAR if matches!(wparam.0, ENTER | ESCAPE) => {}
         WM_KILLFOCUS => {
             // SAFETY: 受け取った引数をそのまま渡す。
@@ -1821,6 +2061,10 @@ mod tests {
         let (delete, enter, down) = (VK_DELETE.0, VK_RETURN.0, VK_DOWN.0);
         assert!(is_held_action(WM_SYSKEYDOWN, delete, REPEATED | 1));
         assert!(is_held_action(WM_KEYDOWN, enter, REPEATED | 1));
+        for key in [VK_ESCAPE.0, VK_F1.0] {
+            assert!(is_held_action(WM_KEYDOWN, key, REPEATED | 1));
+            assert!(!is_held_action(WM_KEYDOWN, key, 1));
+        }
         assert!(!is_held_action(WM_SYSKEYDOWN, delete, 1));
         assert!(!is_held_action(WM_KEYDOWN, enter, 1));
         assert!(!is_held_action(WM_KEYDOWN, down, REPEATED | 1));

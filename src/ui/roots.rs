@@ -102,7 +102,7 @@ impl Roots {
         self.dpi.set(dpi);
         let old = self
             .glyph
-            .replace(font("Segoe Fluent Icons", self.scale(13)));
+            .replace(font("Segoe Fluent Icons", self.scale(13), FW_NORMAL));
         // SAFETY: 自分の部品と、自分で作ったフォントだけを渡す。
         unsafe {
             let _ = DeleteObject(old.into());

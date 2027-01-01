@@ -30,7 +30,7 @@ use windows::core::{PCWSTR, Result, w};
 
 const CLASS: PCWSTR = w!("alcedo-settings");
 const WIDTH: i32 = 940;
-const HEIGHT: i32 = 512;
+const HEIGHT: i32 = 544;
 const COUNT_TIMER: usize = 1;
 const COUNT_DELAY: u32 = 200;
 
@@ -61,6 +61,7 @@ const CLOSE_ON_BLUR: i32 = 39;
 const MONITOR: i32 = 44;
 const REFLECT: i32 = 45;
 const SEARCH_DELAY: i32 = 46;
+const SHOW_MARKS: i32 = 47;
 const LABEL: i32 = -1;
 
 const KIND_NAME: usize = 0;
@@ -264,6 +265,7 @@ impl Form {
                 settings.close_on_blur as usize,
                 0,
             );
+            form.send(SHOW_MARKS, BM_SETCHECK, settings.show_marks as usize, 0);
             let _ = EnableWindow(form.control(GOOGLE), form.google.is_some());
             form.send(
                 STARTUP,
@@ -330,7 +332,9 @@ impl Form {
                 height,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
-            let old = self.font.replace(font("Yu Gothic UI", scale(15)));
+            let old = self
+                .font
+                .replace(font("Yu Gothic UI", scale(15), FW_NORMAL));
             move_controls(&self.controls, self.font.get(), dpi);
             self.list.fit(dpi);
             let _ = DeleteObject(old.into());
@@ -665,6 +669,7 @@ impl Form {
             monitor: self.chosen(MONITOR, &MONITORS),
             close_after: self.chosen(CLOSE_AFTER, &CLOSES),
             close_on_blur: self.send(CLOSE_ON_BLUR, BM_GETCHECK, 0, 0) == 1,
+            show_marks: self.send(SHOW_MARKS, BM_GETCHECK, 0, 0) == 1,
             hotkey: self.hotkey.get(),
             ..self.bar.engine().settings()
         };
@@ -899,18 +904,28 @@ fn parts() -> Vec<Part> {
             364,
             26,
         ),
-        (label, "", MESSAGE, NO_PREFIX, 20, 466, 640, 40),
+        (
+            button,
+            "検索条件の下に「除く」を表示する(&M)",
+            SHOW_MARKS,
+            CHECK,
+            556,
+            452,
+            364,
+            26,
+        ),
+        (label, "", MESSAGE, NO_PREFIX, 20, 498, 640, 40),
         (
             button,
             "保存(&S)",
             OK,
             BS_DEFPUSHBUTTON | TAB,
             692,
-            464,
+            496,
             108,
             32,
         ),
-        (button, "閉じる", CANCEL, TAB, 812, 464, 108, 32),
+        (button, "閉じる", CANCEL, TAB, 812, 496, 108, 32),
     ]
 }
 

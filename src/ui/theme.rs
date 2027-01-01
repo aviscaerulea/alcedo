@@ -2,8 +2,8 @@
 
 use alcedo::settings::Color;
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS};
-use windows::Win32::Graphics::Gdi::{CLEARTYPE_QUALITY, CreateFontIndirectW, HDC, HFONT, LOGFONTW};
+use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS, SIZE};
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Controls::{BPBF_COMPATIBLEBITMAP, BeginBufferedPaint, EndBufferedPaint};
 use windows::core::w;
@@ -25,6 +25,8 @@ pub struct Theme {
     pub muted: COLORREF,
     /// 区切り線。
     pub line: COLORREF,
+    /// 除外の下線と文字。
+    pub exclude: COLORREF,
 }
 
 impl Theme {
@@ -48,6 +50,7 @@ impl Theme {
             text: rgb(0xF2, 0xF2, 0xF2),
             muted: rgb(0xA6, 0xA9, 0xAE),
             line: rgb(0x3A, 0x3A, 0x3D),
+            exclude: rgb(0xFF, 0x8F, 0x87),
         }
     }
 
@@ -61,6 +64,7 @@ impl Theme {
             text: rgb(0x1B, 0x1B, 0x1B),
             muted: rgb(0x5F, 0x63, 0x68),
             line: rgb(0xDE, 0xDE, 0xDE),
+            exclude: rgb(0xC0, 0x2B, 0x26),
         }
     }
 }
@@ -111,9 +115,10 @@ fn rgb(red: u8, green: u8, blue: u8) -> COLORREF {
 }
 
 /// フォントの作成。`height` は文字の高さの画素数とする。
-pub fn font(face: &str, height: i32) -> HFONT {
+pub fn font(face: &str, height: i32, weight: FONT_WEIGHT) -> HFONT {
     let mut logical = LOGFONTW {
         lfHeight: -height,
+        lfWeight: weight.0 as i32,
         lfQuality: CLEARTYPE_QUALITY,
         ..Default::default()
     };
@@ -122,4 +127,86 @@ pub fn font(face: &str, height: i32) -> HFONT {
     }
     // SAFETY: 構造体は呼び出しの間有効である。
     unsafe { CreateFontIndirectW(&logical) }
+}
+
+/// 1 行の文字の描画。
+///
+/// # Safety
+///
+/// `canvas` と `font` は、呼び出しの間有効なものとする。
+pub unsafe fn draw(
+    canvas: HDC,
+    text: &str,
+    mut place: RECT,
+    font: HFONT,
+    color: COLORREF,
+    flags: DRAW_TEXT_FORMAT,
+) {
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    // SAFETY: 呼び出し元が渡す有効な描画先とフォントだけを使い、選択したフォントは元に戻す。
+    unsafe {
+        let old = SelectObject(canvas, font.into());
+        SetTextColor(canvas, color);
+        DrawTextW(
+            canvas,
+            &mut units,
+            &mut place,
+            flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+        );
+        SelectObject(canvas, old);
+    }
+}
+
+/// 文字の幅。
+///
+/// # Safety
+///
+/// `canvas` と `font` は、呼び出しの間有効なものとする。
+pub unsafe fn text_width(canvas: HDC, text: &[u16], font: HFONT) -> i32 {
+    let mut size = SIZE::default();
+    // SAFETY: 呼び出し元が渡す有効な描画先とフォントだけを使い、選択したフォントは元に戻す。
+    unsafe {
+        let old = SelectObject(canvas, font.into());
+        let _ = GetTextExtentPoint32W(canvas, text, &mut size);
+        SelectObject(canvas, old);
+    }
+    size.cx
+}
+
+/// 単色の塗りつぶし。
+///
+/// # Safety
+///
+/// `canvas` は、呼び出しの間有効な描画先とする。
+pub unsafe fn fill(canvas: HDC, area: &RECT, color: COLORREF) {
+    // SAFETY: 描画先は呼び出し元が保証し、作ったブラシはここで破棄する。
+    unsafe {
+        let brush = CreateSolidBrush(color);
+        FillRect(canvas, area, brush);
+        let _ = DeleteObject(brush.into());
+    }
+}
+
+/// 除外を示す、`area` の幅いっぱいの破線。
+///
+/// # Safety
+///
+/// `canvas` は、呼び出しの間有効な描画先とする。
+pub unsafe fn dashes(canvas: HDC, area: RECT, dpi: u32, color: COLORREF) {
+    let scale = |length: i32| length * dpi as i32 / 96;
+    for left in (area.left..area.right).step_by(scale(10) as usize) {
+        let right = area.right.min(left + scale(6));
+        // SAFETY: 描画先は呼び出し元が保証する。
+        unsafe {
+            fill(
+                canvas,
+                &RECT {
+                    left,
+                    right,
+                    ..area
+                },
+                color,
+            )
+        };
+    }
 }

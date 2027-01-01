@@ -124,6 +124,8 @@ pub struct Settings {
     pub row_gap: u32,
     /// 最後に入力してから検索を始めるまでの時間（ミリ秒）。
     pub search_delay: u32,
+    /// 検索条件の下線に、種類を示す小さな文字を添えるかどうか。
+    pub show_marks: bool,
     /// 画面の配色。
     pub color: Color,
     /// 検索バーを出すモニタ。
@@ -232,6 +234,7 @@ impl Default for Settings {
             visible_rows: 10,
             row_gap: 10,
             search_delay: 100,
+            show_marks: true,
             color: Color::default(),
             monitor: Monitor::default(),
             hotkey: Hotkey {
