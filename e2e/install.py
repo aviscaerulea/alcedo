@@ -160,6 +160,17 @@ def put_rapiq(with_startup):
             winreg.SetValueEx(key, "rapiq", 0, winreg.REG_SZ, "rapiq.exe")
 
 
+def check_placed(title):
+    """置いたプログラムの内容と、自動起動の値の検査"""
+    placed = [(target.FOLDER / program, BUILT / program) for program in target.programs("alcedo")]
+    if different := [to.name for to, source in placed if not to.is_file() or to.read_bytes() != source.read_bytes()]:
+        sys.exit(f"NG {title}：置いたプログラムが違う：{different}")
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, target.RUN) as key:
+        value = winreg.QueryValueEx(key, "alcedo")[0]
+    if value != f'"{target.FOLDER / "alcedo.exe"}"':
+        sys.exit(f"NG {title}：自動起動の値：{value}")
+
+
 def check(title, folders, names, startups, has_settings):
     """フォルダー、タスク、自動起動、設定の検査"""
     actual = ({path.name for path in PROGRAMS.iterdir()}, tasks, startup(), SETTINGS.exists())
@@ -193,6 +204,7 @@ try:
     calls.clear()
     target.install(BUILT)
     check("INS-1：新しい導入", new, new, new, False)
+    check_placed("INS-1：新しい導入")
     if calls[0] != ("alcedo.exe", "--quit"):
         sys.exit(f"NG INS-1：ほかの場所から動いている alcedo を終了させない：{calls}")
     target.uninstall()
@@ -238,8 +250,13 @@ try:
         sys.exit(f"NG INS-4：終了と起動の順：{calls}")
     if calls[1] != ("alcedo.exe", "--quit"):
         sys.exit(f"NG INS-4：ほかの場所から動いている alcedo を終了させない：{calls}")
+    if BUILT.parent != root:
+        sys.exit(f"NG INS-1：テスト用でないプログラムは書き換えない：{BUILT}")
+    for program in target.programs("alcedo"):
+        (BUILT / program).write_text(f"更新後の {program}", encoding="utf-8")
     target.install(BUILT)
     check("INS-1、INS-7：更新", new, new, new, True)
+    check_placed("INS-1、INS-7：更新")
     if SETTINGS.read_text(encoding="utf-8") != "利用者の設定":
         sys.exit("NG INS-7：更新で設定が変わった")
 
