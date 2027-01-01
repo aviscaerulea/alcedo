@@ -1659,6 +1659,15 @@ fn renamed(path: &str, name: &str) -> std::result::Result<String, &'static str> 
     if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
         return Err("名前に \\ / : * ? \" < > | は使えません。");
     }
+    if name.contains(|c: char| c < ' ') {
+        return Err("名前に制御文字は使えません。");
+    }
+    if name.encode_utf16().count() > 255 {
+        return Err("名前は 255 文字までにしてください。");
+    }
+    if name.eq_ignore_ascii_case("nul") {
+        return Err("「NUL」という名前は使えません。");
+    }
     Ok(format!("{parent}\\{name}"))
 }
 
@@ -2102,6 +2111,10 @@ mod tests {
         for name in [" memo.txt", "\u{3000}資料.txt"] {
             let path = format!("C:\\資料\\{name}");
             assert_eq!(renamed(&path, name).unwrap(), path);
+        }
+        assert!(renamed(path, &"あ".repeat(255)).is_ok());
+        for name in [&*"あ".repeat(256), "a\tb", "nul"] {
+            assert!(renamed(path, name).is_err(), "{name}");
         }
     }
 }
