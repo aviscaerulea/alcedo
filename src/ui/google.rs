@@ -19,6 +19,7 @@ use windows::core::{PCWSTR, PWSTR, Result, w};
 const CLASS: PCWSTR = w!("alcedo-google");
 const WIDTH: i32 = 480;
 const HEIGHT: i32 = 520;
+const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0);
 
 const MY_DRIVE: i32 = 40;
 const AUTOMATIC: i32 = 41;
@@ -152,12 +153,11 @@ impl Form {
                 ..Default::default()
             };
             RegisterClassExW(&class);
-            let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
             let window = CreateWindowExW(
                 WS_EX_CONTROLPARENT | WS_EX_DLGMODALFRAME,
                 CLASS,
                 w!("Google ドライブ"),
-                style,
+                STYLE,
                 0,
                 0,
                 0,
@@ -185,32 +185,58 @@ impl Form {
                 choice: RefCell::new(choice),
                 done: Cell::new(Some(done)),
             });
+            form.fill();
+            form.fit(GetDpiForWindow(owner), None);
+            // 配置の途中で届く WM_DPICHANGED を受けないように、登録は配置の後にする。
             OPEN.set(Some(form.clone()));
+            Ok(form)
+        }
+    }
 
-            let dpi = GetDpiForWindow(owner);
-            let scale = |length: i32| length * dpi as i32 / 96;
-            let mut frame = RECT {
-                right: scale(WIDTH),
-                bottom: scale(HEIGHT),
-                ..Default::default()
-            };
-            let _ = AdjustWindowRectExForDpi(&mut frame, style, false, WS_EX_DLGMODALFRAME, dpi);
-            let mut around = RECT::default();
-            let _ = GetWindowRect(owner, &mut around);
-            let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
+    /// 拡大率に合わせた、画面、文字、部品の大きさの反映。
+    ///
+    /// `place` がなければ、元の画面の中央に置く。
+    fn fit(&self, dpi: u32, place: Option<RECT>) {
+        let scale = |length: i32| length * dpi as i32 / 96;
+        let mut frame = RECT {
+            right: scale(WIDTH),
+            bottom: scale(HEIGHT),
+            ..Default::default()
+        };
+        // SAFETY: 自分のウィンドウと、呼び出しの間有効な受け取り先だけを渡し、
+        // 古いフォントは部品が新しいフォントに替わった後に破棄する。
+        unsafe {
+            let _ = AdjustWindowRectExForDpi(&mut frame, STYLE, false, WS_EX_DLGMODALFRAME, dpi);
+            let place = place.unwrap_or_else(|| {
+                let mut around = RECT::default();
+                let _ = GetWindowRect(self.owner, &mut around);
+                let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
+                let left = (around.left + around.right - width) / 2;
+                let top = (around.top + around.bottom - height) / 2;
+                RECT {
+                    left,
+                    top,
+                    right: left + width,
+                    bottom: top + height,
+                }
+            });
             let _ = SetWindowPos(
-                window,
+                self.window,
                 None,
-                (around.left + around.right - width) / 2,
-                (around.top + around.bottom - height) / 2,
-                width,
-                height,
+                place.left,
+                place.top,
+                place.right - place.left,
+                place.bottom - place.top,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
-            form.font.set(font("Yu Gothic UI", scale(15), FW_NORMAL));
-            move_controls(&form.controls, form.font.get(), dpi);
-            form.fill(scale(410));
-            Ok(form)
+            let old = self
+                .font
+                .replace(font("Yu Gothic UI", scale(15), FW_NORMAL));
+            move_controls(&self.controls, self.font.get(), dpi);
+            self.send(SHARED, LVM_SETCOLUMNWIDTH, 0, scale(410) as isize);
+            if !old.is_invalid() {
+                let _ = DeleteObject(old.into());
+            }
         }
     }
 
@@ -225,12 +251,8 @@ impl Form {
     }
 
     /// 今の選択の表示。
-    fn fill(&self, width: i32) {
-        let column = LVCOLUMNW {
-            mask: LVCF_WIDTH,
-            cx: width,
-            ..Default::default()
-        };
+    fn fill(&self) {
+        let column = LVCOLUMNW::default();
         self.send(SHARED, LVM_INSERTCOLUMNW, 0, &raw const column as isize);
         let choice = self.choice.borrow();
         for (at, (name, _)) in choice.shared.iter().enumerate() {
@@ -324,6 +346,12 @@ unsafe extern "system" fn window_proc(
             return result;
         }
         match message {
+            WM_DPICHANGED => {
+                // SAFETY: WM_DPICHANGED の lparam は、呼び出しの間有効な RECT を指す。
+                let place = unsafe { *(lparam.0 as *const RECT) };
+                form.fit(wparam.0 as u32 & 0xFFFF, Some(place));
+                return LRESULT(0);
+            }
             WM_COMMAND if wparam.0 as u32 >> 16 == BN_CLICKED => {
                 form.command(wparam.0 as i16 as i32);
                 return LRESULT(0);
