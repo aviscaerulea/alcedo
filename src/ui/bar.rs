@@ -1193,6 +1193,7 @@ impl Bar {
 
     /// 一覧の下に出す文の変更。
     fn set_note(&self, text: String) {
+        self.name_problem.set(None);
         self.note.replace(Some(text));
         self.resize();
     }
@@ -1266,9 +1267,9 @@ impl Bar {
             Ok(()) => {
                 self.undoable.replace(Some(choice.clone()));
                 settings::exclusion_added(choice);
-                self.note.replace(Some(format!(
+                self.set_note(format!(
                     "{count} 件を除外しました。Ctrl + Z で取り消せます。"
-                )));
+                ));
                 self.search();
             }
             Err(e) => self.set_note(format!("除外を保存できません：{e}")),

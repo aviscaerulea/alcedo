@@ -624,7 +624,7 @@ def scene_query():
 
 
 def scene_help():
-    """HLP-1〜HLP-3：検索条件の書き方のヘルプ、ACT-4：使えない名前の理由の表示"""
+    """HLP-1〜HLP-3：検索条件の書き方のヘルプ、ACT-4：使えない名前の理由の表示、EXC-3、EXC-4：名前の入力中の除外の案内"""
     put("ほげ.txt")
     configure(top='close_on_blur = false\ncolor = "dark"')
     app = App().ready()
@@ -675,6 +675,21 @@ def scene_help():
     assert until(lambda: height() > plain) and renaming(), "ACT-4: 使えない名前の理由が出ない"
     user.PostMessageW(name, WM_KEYDOWN, VK_ESCAPE, 0)
     assert until(lambda: not renaming() and height() == plain), "ACT-4: 名前の入力をやめても理由が残る"
+    strip = lambda: (image := capture(app.bar))[2][-round(30 * scale) * image[0] * 4:]
+    app.key(VK_F2)
+    assert until(renaming)
+    user.SendMessageW(name, WM_SETTEXT, 0, C.create_unicode_buffer("a:b"))
+    user.PostMessageW(name, WM_KEYDOWN, VK_RETURN, 0)
+    assert until(lambda: height() > plain)
+    problem = strip()
+    press(app.list, 5 << 16 | 20, WM_RBUTTONDOWN)
+    press(app.list, 5 << 16 | 20, WM_RBUTTONUP)
+    app.choose("3")
+    assert until(lambda: strip() != problem) and renaming(), "EXC-3: 使えない名前の理由が、除外の案内を隠す"
+    user.PostMessageW(name, WM_KEYDOWN, VK_ESCAPE, 0)
+    assert until(lambda: not renaming() and not app.items()), "EXC-3: 名前の入力をやめても除外が反映されない"
+    app.control(ord("Z"), 0x1A)
+    assert until(lambda: app.items() and height() == plain), "EXC-4: 取り消せない"
     app.key(VK_F2)
     assert until(renaming)
     press(app.bar, icon)
