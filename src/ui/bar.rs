@@ -403,12 +403,20 @@ impl Bar {
     fn use_settings(&self) {
         let settings = self.engine.settings();
         self.refresh_theme();
-        // SAFETY: 自分のウィンドウと、呼び出しの間有効な受け取り先だけを渡す。
-        unsafe {
+        // SAFETY: 受け取り先は呼び出しの間有効である。
+        let monitor = unsafe {
             let mut cursor = POINT::default();
             let _ = GetCursorPos(&mut cursor);
             let (x, y) = settings.monitor.point((cursor.x, cursor.y));
-            let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTOPRIMARY);
+            MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTOPRIMARY)
+        };
+        self.arrange(monitor, &settings);
+    }
+
+    /// モニタの拡大率と作業領域に合わせた、大きさと位置の決定。
+    fn arrange(&self, monitor: HMONITOR, settings: &Settings) {
+        // SAFETY: 自分のウィンドウと、呼び出しの間有効な受け取り先だけを渡す。
+        unsafe {
             let mut info = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
                 ..Default::default()
@@ -418,7 +426,7 @@ impl Bar {
             let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
             self.gap.set(settings.row_gap as i32);
             self.shows_marks.set(settings.show_marks);
-            self.use_fonts(dpi, &settings);
+            self.use_fonts(dpi, settings);
             let work = info.rcWork;
             let width = self.scale(WIDTH).min(work.right - work.left);
             let x = work.left + (work.right - work.left - width) / 2;
@@ -440,6 +448,19 @@ impl Bar {
             );
             self.layout();
         }
+    }
+
+    /// 表示中に画面の構成が変わったときの、大きさと位置の合わせ直し。
+    fn screen_changed(&self) {
+        if !self.is_visible() {
+            return;
+        }
+        self.close_help();
+        self.end_rename();
+        // SAFETY: 自分のウィンドウだけを渡す。
+        let monitor = unsafe { MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST) };
+        self.arrange(monitor, &self.engine.settings());
+        self.resize();
     }
 
     /// 設定の変更の、表示中の検索バーへの反映。
@@ -1889,6 +1910,10 @@ unsafe extern "system" fn window_proc(
         WM_LBUTTONDOWN if bar.is_help_at(point(lparam)) => bar.toggle_help(),
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
             bar.close_help();
+        }
+        WM_DPICHANGED | WM_DISPLAYCHANGE => {
+            bar.screen_changed();
+            return LRESULT(0);
         }
         WM_SETTINGCHANGE => bar.refresh_theme(),
         WM_TRAY => match low(lparam.0) {

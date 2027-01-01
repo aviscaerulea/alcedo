@@ -505,6 +505,12 @@ def scene_bar():
     user.SendMessageW(app.bar, WM_ACTIVATE, 1, None)
     App()
     assert not until(lambda: not app.visible(), 1), "BAR-7: 表示中に起動し直すと検索バーが閉じる"
+    before = area_of(app.bar)
+    user.SetWindowPos(W.HWND(app.bar), None, before.left + 50, before.top + 50, 300, before.bottom - before.top, 0x14)
+    assert area_of(app.bar).left == before.left + 50
+    user.SendMessageW(app.bar, 0x7E, 0, None)
+    place = lambda: ((now := area_of(app.bar)).left, now.top, now.right)
+    assert until(lambda: place() == (before.left, before.top, before.right)), f"BAR-1: 画面の構成の変更で合わせ直さない：{place()}"
 
 
 def scene_delay():
