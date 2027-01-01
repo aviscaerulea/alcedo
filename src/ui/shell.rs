@@ -10,7 +10,7 @@ use std::io;
 use std::ops::RangeInclusive;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, MAX_PATH, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     DEFAULT_CHARSET, FW_NORMAL, GetDC, GetDeviceCaps, LOGFONTW, LOGPIXELSY, ReleaseDC,
 };
@@ -247,8 +247,18 @@ pub fn launch_indexer(task: &str) -> io::Result<()> {
 ///
 /// 同じ名前のものが既にある場合は、上書きせずにエラーを返す。
 pub fn rename(from: &str, to: &str) -> Result<()> {
+    let is_long = [from, to]
+        .iter()
+        .any(|p| p.encode_utf16().count() >= MAX_PATH as usize);
+    let full = |path: &str| {
+        HSTRING::from(if is_long {
+            format!(r"\\?\{path}")
+        } else {
+            path.to_owned()
+        })
+    };
     // SAFETY: 文字列は呼び出しの間有効である。
-    unsafe { MoveFileExW(&HSTRING::from(from), &HSTRING::from(to), MOVE_FILE_FLAGS(0)) }
+    unsafe { MoveFileExW(&full(from), &full(to), MOVE_FILE_FLAGS(0)) }
 }
 
 /// ごみ箱への移動。
@@ -440,5 +450,34 @@ pub fn pick_font(owner: HWND, now: &Font, sizes: RangeInclusive<u32>) -> Option<
         let end = chosen.lfFaceName.iter().position(|&unit| unit == 0);
         let face = String::from_utf16_lossy(&chosen.lfFaceName[..end.unwrap_or(32)]);
         Some(Font { face, size })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    #[test]
+    fn act_4_renames_long_paths() {
+        let top = std::env::temp_dir().join(format!("alcedo-long-{}", std::process::id()));
+        let deep = top
+            .join("x".repeat(100))
+            .join("y".repeat(100))
+            .join("z".repeat(100));
+        let whole = |path: &PathBuf| PathBuf::from(format!(r"\\?\{}", path.display()));
+        let name = |path: &PathBuf| path.to_str().unwrap().to_owned();
+        fs::create_dir_all(whole(&deep)).unwrap();
+        let moves = [
+            (deep.join("a.txt"), deep.join("b.txt")),
+            (top.join("c.txt"), deep.join("c.txt")),
+        ];
+        let results = moves.map(|(from, to)| {
+            fs::write(whole(&from), "").unwrap();
+            rename(&name(&from), &name(&to)).is_ok() && whole(&to).exists()
+        });
+        fs::remove_dir_all(whole(&top)).unwrap();
+        assert_eq!(results, [true, true]);
     }
 }
