@@ -172,6 +172,13 @@ def check(title, folders, names, startups, has_settings):
 target.RUN = rf"Software\alcedo-install-{os.getpid()}"
 BUILT = root / "built"
 target.elevate = lambda action, *values: {"place": target.place, "clear": target.clear}[action](*values)
+try:
+    target.run(["schtasks", "/query", "/tn", f"alcedo-none-{os.getpid()}"])
+    sys.exit("NG INS-9：ないタスクの問い合わせが成功した")
+except RuntimeError as e:
+    if "\ufffd" in str(e):
+        sys.exit(f"NG INS-9：Windows の文が文字化けする：{e}")
+    print("OK INS-9：Windows のエラーの文の読み取り")
 subprocess.run = fake_run
 subprocess.Popen = fake_start
 time.sleep = lambda seconds: sleep(seconds / 10)

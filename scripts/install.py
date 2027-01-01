@@ -143,7 +143,7 @@ def remove(name):
 
 def run(command):
     """コマンドの実行。失敗した場合は、出力を添えて止める"""
-    result = subprocess.run(command, capture_output=True, text=True, errors="replace", check=False)
+    result = subprocess.run(command, capture_output=True, encoding="oem", errors="replace", check=False)
     if result.returncode:
         raise RuntimeError(f"{command[0]}：{result.stderr or result.stdout}")
 
