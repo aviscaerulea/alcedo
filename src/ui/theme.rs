@@ -1,8 +1,8 @@
 //! 配色と文字。
 
-use alcedo::settings::Color;
+use alcedo::settings::{Color, FACE};
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS, SIZE};
+use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS, LPARAM, SIZE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Controls::{BPBF_COMPATIBLEBITMAP, BeginBufferedPaint, EndBufferedPaint};
@@ -127,6 +127,41 @@ pub fn font(face: &str, height: i32, weight: FONT_WEIGHT) -> HFONT {
     }
     // SAFETY: 構造体は呼び出しの間有効である。
     unsafe { CreateFontIndirectW(&logical) }
+}
+
+/// PC にあるフォントの名前。`face` がなければ初期値の名前とする。
+pub fn available(face: &str) -> &str {
+    unsafe extern "system" fn found(
+        _: *const LOGFONTW,
+        _: *const TEXTMETRICW,
+        _: u32,
+        is_found: LPARAM,
+    ) -> i32 {
+        // SAFETY: 値は、下の呼び出しの間有効な変数を指す。
+        unsafe { *(is_found.0 as *mut bool) = true };
+        0
+    }
+    let mut logical = LOGFONTW {
+        lfCharSet: DEFAULT_CHARSET,
+        ..Default::default()
+    };
+    for (slot, unit) in logical.lfFaceName[..31].iter_mut().zip(face.encode_utf16()) {
+        *slot = unit;
+    }
+    let mut is_found = false;
+    // SAFETY: 渡した値は呼び出しの間有効で、受け取った描画先はここで 1 回だけ返す。
+    unsafe {
+        let canvas = GetDC(None);
+        let result = LPARAM((&raw mut is_found) as isize);
+        EnumFontFamiliesExW(canvas, &logical, Some(found), result, 0);
+        ReleaseDC(None, canvas);
+    }
+    // 名前が空のときは、すべてのフォントが当たる。
+    if is_found && !face.is_empty() {
+        face
+    } else {
+        FACE
+    }
 }
 
 /// 1 行の文字の描画。

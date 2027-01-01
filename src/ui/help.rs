@@ -14,7 +14,6 @@ const CLASS: PCWSTR = w!("alcedo-help");
 
 const WIDTH: i32 = 640;
 const RIGHT: i32 = 10;
-const TOP: i32 = 59;
 const SIDE: i32 = 20;
 const ABOVE: i32 = 12;
 const BELOW: i32 = 14;
@@ -132,8 +131,9 @@ impl Help {
 
     /// 検索バー `bar` のすぐ下への表示。
     ///
+    /// `bar_height` は、拡大率 100% での、結果を除いた検索バーの高さとする。
     /// 画面の下に収まらないときは、収まる位置まで上へずらす。
-    pub fn open(&self, bar: HWND, dpi: u32, theme: Theme) {
+    pub fn open(&self, bar: HWND, bar_height: i32, dpi: u32, theme: Theme) {
         self.look.replace(Look::new(dpi, theme));
         let look = self.look.borrow();
         let height = look.height();
@@ -149,7 +149,7 @@ impl Help {
             let _ = GetMonitorInfoW(monitor, &mut info);
             let right = beside.right - look.scale(RIGHT);
             let left = (beside.left + look.scale(RIGHT)).max(right - look.scale(WIDTH));
-            let top = lifted(beside.top + look.scale(TOP), height, info.rcWork);
+            let top = lifted(beside.top + look.scale(bar_height + 1), height, info.rcWork);
             let _ = DwmSetWindowAttribute(
                 self.window,
                 DWMWA_BORDER_COLOR,

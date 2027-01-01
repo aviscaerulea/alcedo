@@ -5,6 +5,7 @@ use crate::scope::Rules;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 /// 更新の間隔に選べる最短の分数。
@@ -30,6 +31,15 @@ pub const WIDEST_GAP: u32 = 40;
 
 /// 入力してから検索を始めるまでの時間に選べる最長のミリ秒数。
 pub const LONGEST_DELAY: u32 = 1000;
+
+/// 検索バーの文字に選べる大きさ（1/10 ポイント）。
+pub const BAR_SIZES: RangeInclusive<u32> = 100..=300;
+
+/// 一覧の名前の文字に選べる大きさ（1/10 ポイント）。
+pub const LIST_SIZES: RangeInclusive<u32> = 80..=200;
+
+/// 文字の種類の初期値。
+pub const FACE: &str = "Yu Gothic UI";
 
 /// C: などの固定ドライブの変更を、索引に反映する方法。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +110,38 @@ impl Monitor {
     }
 }
 
+/// 文字の種類と大きさ。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Font {
+    /// フォントの名前。
+    pub face: String,
+    /// 大きさ（1/10 ポイント）。
+    pub size: u32,
+}
+
+impl Font {
+    /// 検索バーの文字の初期値。
+    pub fn bar() -> Self {
+        Font {
+            face: FACE.to_owned(),
+            size: 165,
+        }
+    }
+
+    /// 一覧の名前の文字の初期値。
+    pub fn list() -> Self {
+        Font {
+            face: FACE.to_owned(),
+            size: 120,
+        }
+    }
+
+    /// 拡大率 100% での高さ（画素数）。
+    pub fn height(&self) -> i32 {
+        (self.size as i32 * 96 + 360) / 720
+    }
+}
+
 /// 設定のすべての項目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -126,6 +168,10 @@ pub struct Settings {
     pub search_delay: u32,
     /// 検索条件の下線に、種類を示す小さな文字を添えるかどうか。
     pub show_marks: bool,
+    /// 検索バーの文字。
+    pub bar_font: Font,
+    /// 一覧の名前の文字。
+    pub list_font: Font,
     /// 画面の配色。
     pub color: Color,
     /// 検索バーを出すモニタ。
@@ -235,6 +281,8 @@ impl Default for Settings {
             row_gap: 10,
             search_delay: 100,
             show_marks: true,
+            bar_font: Font::bar(),
+            list_font: Font::list(),
             color: Color::default(),
             monitor: Monitor::default(),
             hotkey: Hotkey {
@@ -279,6 +327,12 @@ impl Settings {
         settings.visible_rows = settings.visible_rows.clamp(FEWEST_ROWS, MOST_ROWS);
         settings.row_gap = settings.row_gap.min(WIDEST_GAP);
         settings.search_delay = settings.search_delay.min(LONGEST_DELAY);
+        for (font, sizes) in [
+            (&mut settings.bar_font, BAR_SIZES),
+            (&mut settings.list_font, LIST_SIZES),
+        ] {
+            font.size = font.size.clamp(*sizes.start(), *sizes.end());
+        }
         Ok(settings)
     }
 
@@ -301,6 +355,33 @@ mod tests {
     use super::*;
     use crate::normalize::normalize;
     use crate::scope::{Folder, Scope};
+
+    #[test]
+    fn fnt_1_fnt_4_reads_sizes_within_range() {
+        let folder = std::env::temp_dir().join(format!("alcedo-fonts-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("settings.toml");
+        let read = |text: &str| {
+            fs::write(&path, text).unwrap();
+            let settings = Settings::load(&path).unwrap();
+            (settings.bar_font, settings.list_font)
+        };
+        let fonts = |bar: u32, list: u32| {
+            let text = format!(
+                "[bar_font]\nface = \"Meiryo\"\nsize = {bar}\n[list_font]\nface = \"Arial\"\nsize = {list}\n"
+            );
+            let (bar, list) = read(&text);
+            assert_eq!((&*bar.face, &*list.face), ("Meiryo", "Arial"));
+            (bar.size, list.size)
+        };
+        assert_eq!(read("row_gap = 5\n"), (Font::bar(), Font::list()));
+        assert_eq!(fonts(99, 79), (100, 80));
+        assert_eq!(fonts(100, 80), (100, 80));
+        assert_eq!(fonts(300, 200), (300, 200));
+        assert_eq!(fonts(301, 201), (300, 200));
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!((Font::bar().height(), Font::list().height()), (22, 16));
+    }
 
     #[test]
     fn ggl_5_starts_with_the_mounted_google_drive() {

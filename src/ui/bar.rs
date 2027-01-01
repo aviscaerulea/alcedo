@@ -4,7 +4,7 @@ use crate::ui::help::Help;
 use crate::ui::icons::{Icons, Loaded};
 use crate::ui::menu::{self, Action};
 use crate::ui::shell::{self, IconKey, SystemMenu};
-use crate::ui::theme::{Theme, buffered, dashes, draw, fill, font, text_width};
+use crate::ui::theme::{Theme, available, buffered, dashes, draw, fill, font, text_width};
 use crate::ui::tray::{self, Tray};
 use crate::ui::{Target, settings, take, wide};
 use alcedo::engine::{Change, Engine, Exclusion, Found};
@@ -12,7 +12,7 @@ use alcedo::notices::{self, Notices};
 use alcedo::release;
 use alcedo::scope::extension;
 use alcedo::search::{Input, Mark, MarkKind};
-use alcedo::settings::Hotkey;
+use alcedo::settings::{Font, Hotkey, Settings};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
@@ -63,15 +63,10 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const REPEATED: isize = 1 << 30;
 
 const WIDTH: i32 = 760;
-const BAR_HEIGHT: i32 = 58;
-const ITEM_HEIGHT: i32 = 42;
 const NOTE_HEIGHT: i32 = 32;
 const MARGIN: i32 = 20;
 const TEXT_LEFT: i32 = 60;
 const ICON_SIZE: i32 = 28;
-const INPUT_FONT: i32 = 22;
-const NAME_FONT: i32 = 16;
-const PATH_FONT: i32 = 13;
 const GLYPH_FONT: i32 = 20;
 const MARK_FONT: i32 = 9;
 const MARK_LINE: i32 = 2;
@@ -95,9 +90,11 @@ struct Results {
     found: Vec<Found>,
 }
 
-/// 画面の拡大率に合わせて作った文字。
+/// 設定と画面の拡大率に合わせて作った文字。
 struct Fonts {
     dpi: u32,
+    bar_font: Font,
+    list_font: Font,
     input: HFONT,
     name: HFONT,
     path: HFONT,
@@ -258,7 +255,11 @@ impl Bar {
                 undoable: RefCell::new(None),
                 key_handled: Cell::new(false),
                 icons: Icons::new(target, WM_ICON),
-                fonts: RefCell::new(Fonts::new(96)),
+                fonts: RefCell::new(Fonts::new(
+                    96,
+                    settings.bar_font.clone(),
+                    settings.list_font.clone(),
+                )),
                 theme: Cell::new(theme),
                 brushes: Cell::new((
                     CreateSolidBrush(theme.background),
@@ -417,13 +418,13 @@ impl Bar {
             let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
             self.gap.set(settings.row_gap as i32);
             self.shows_marks.set(settings.show_marks);
-            self.use_dpi(dpi);
+            self.use_fonts(dpi, &settings);
             let work = info.rcWork;
             let width = self.scale(WIDTH).min(work.right - work.left);
             let x = work.left + (work.right - work.left - width) / 2;
             let (top, rows) = fit(
                 work.bottom - work.top,
-                self.scale(BAR_HEIGHT + NOTE_HEIGHT),
+                self.scale(self.bar_height() + NOTE_HEIGHT),
                 self.row_height(),
                 settings.visible_rows as i32,
             );
@@ -682,7 +683,7 @@ impl Bar {
         } else {
             0
         };
-        self.scale(BAR_HEIGHT) + self.list_height() + note
+        self.scale(self.bar_height()) + self.list_height() + note
     }
 
     /// 一覧の高さ。
@@ -690,9 +691,19 @@ impl Bar {
         (self.results.borrow().len() as i32).min(self.rows.get()) * self.row_height()
     }
 
+    /// 拡大率 100% での、結果を除いた検索バーの高さ。
+    fn bar_height(&self) -> i32 {
+        self.fonts.borrow().bar_font.height() * 3 / 2 + 25
+    }
+
+    /// 拡大率 100% での、隙間を除いた結果 1 つの高さ。
+    fn item_height(&self) -> i32 {
+        (self.fonts.borrow().list_font.height() * 42 / 16).max(ICON_SIZE)
+    }
+
     /// 一覧の 1 行の高さ。
     fn row_height(&self) -> i32 {
-        self.scale(ITEM_HEIGHT + self.gap.get())
+        self.scale(self.item_height() + self.gap.get())
     }
 
     /// 入力欄と一覧の配置。
@@ -709,15 +720,15 @@ impl Bar {
                 input.right - input.left,
                 input.bottom - input.top,
             );
-            let top = self.scale(BAR_HEIGHT);
+            let top = self.scale(self.bar_height());
             place(self.list, 0, top, area.right, self.list_height());
         }
     }
 
     /// 入力欄の位置。`right` は検索バーの右端とする。
     fn input_place(&self, right: i32) -> RECT {
-        let height = self.scale(INPUT_FONT) * 3 / 2;
-        let top = (self.scale(BAR_HEIGHT) - height) / 2;
+        let height = self.scale(self.fonts.borrow().bar_font.height()) * 3 / 2;
+        let top = (self.scale(self.bar_height()) - height) / 2;
         RECT {
             left: self.scale(TEXT_LEFT),
             top,
@@ -729,7 +740,7 @@ impl Bar {
     /// ヘルプのアイコンの位置。`right` は検索バーの右端とする。
     fn help_place(&self, right: i32) -> RECT {
         let size = self.scale(HELP_SIZE);
-        let top = (self.scale(BAR_HEIGHT) - size) / 2;
+        let top = (self.scale(self.bar_height()) - size) / 2;
         let right = right - self.scale(HELP_RIGHT);
         RECT {
             left: right - size,
@@ -779,7 +790,7 @@ impl Bar {
         let input = self.input_place(self.width());
         self.repaint(RECT {
             top: input.bottom,
-            bottom: self.scale(BAR_HEIGHT),
+            bottom: self.scale(self.bar_height()),
             ..input
         });
     }
@@ -794,8 +805,9 @@ impl Bar {
     /// ヘルプの表示。
     fn open_help(&self) {
         self.end_rename();
+        let dpi = self.fonts.borrow().dpi;
         self.help
-            .open(self.window, self.fonts.borrow().dpi, self.theme.get());
+            .open(self.window, self.bar_height(), dpi, self.theme.get());
         self.repaint(self.help_place(self.width()));
     }
 
@@ -836,9 +848,19 @@ impl Bar {
     }
 
     /// 画面の拡大率の変更。
-    fn use_dpi(&self, dpi: u32) {
-        if self.fonts.borrow().dpi != dpi {
-            self.fonts.replace(Fonts::new(dpi));
+    fn use_fonts(&self, dpi: u32, settings: &Settings) {
+        let Settings {
+            bar_font,
+            list_font,
+            ..
+        } = settings;
+        let is_same = {
+            let fonts = self.fonts.borrow();
+            (fonts.dpi, &fonts.bar_font, &fonts.list_font) == (dpi, bar_font, list_font)
+        };
+        if !is_same {
+            self.fonts
+                .replace(Fonts::new(dpi, bar_font.clone(), list_font.clone()));
         }
         let fonts = self.fonts.borrow();
         let row = self.row_height();
@@ -1023,9 +1045,9 @@ impl Bar {
         unsafe {
             let mut area = RECT::default();
             let _ = GetClientRect(self.list, &mut area);
-            let height = self.scale(NAME_FONT) * 3 / 2 + self.scale(4);
+            let height = self.scale(self.fonts.borrow().list_font.height()) * 3 / 2 + self.scale(4);
             let left = self.scale(TEXT_LEFT) - self.scale(4);
-            let top = self.scale(BAR_HEIGHT) + (row.top + row.bottom - height) / 2;
+            let top = self.scale(self.bar_height()) + (row.top + row.bottom - height) / 2;
             let width = area.right - left - self.scale(MARGIN);
             place(self.rename, left, top, width, height);
             let _ = SetWindowTextW(self.rename, PCWSTR(wide(name).as_ptr()));
@@ -1381,7 +1403,7 @@ impl Bar {
             SetBkMode(canvas, TRANSPARENT);
             let bar = RECT {
                 left: self.scale(MARGIN),
-                bottom: self.scale(BAR_HEIGHT),
+                bottom: self.scale(self.bar_height()),
                 ..area
             };
             draw(canvas, "\u{E721}", bar, fonts.glyph, theme.muted, DT_LEFT);
@@ -1447,7 +1469,7 @@ impl Bar {
                 input.left,
                 input.bottom,
                 input.right,
-                self.scale(BAR_HEIGHT),
+                self.scale(self.bar_height()),
             );
             for Mark { range, .. } in &*marks {
                 let right = if range.end < units.len() {
@@ -1553,7 +1575,7 @@ impl Bar {
                     DI_NORMAL,
                 );
             }
-            let half = self.scale(ITEM_HEIGHT) / 2;
+            let half = self.scale(self.item_height()) / 2;
             let border = self.scale(5) / 2;
             let name = RECT {
                 top: middle - half,
@@ -1586,16 +1608,20 @@ impl Bar {
 }
 
 impl Fonts {
-    /// 拡大率に合わせた作成。
-    fn new(dpi: u32) -> Self {
+    /// 設定と拡大率に合わせた作成。
+    fn new(dpi: u32, bar_font: Font, list_font: Font) -> Self {
         let size = |height: i32| height * dpi as i32 / 96;
+        let (bar, list) = (available(&bar_font.face), available(&list_font.face));
+        let name = list_font.height();
         Fonts {
             dpi,
-            input: font("Yu Gothic UI", size(INPUT_FONT), FW_NORMAL),
-            name: font("Yu Gothic UI", size(NAME_FONT), FW_NORMAL),
-            path: font("Yu Gothic UI", size(PATH_FONT), FW_NORMAL),
+            input: font(bar, size(bar_font.height()), FW_NORMAL),
+            name: font(list, size(name), FW_NORMAL),
+            path: font(list, size(name * 13 / 16), FW_NORMAL),
             glyph: font("Segoe Fluent Icons", size(GLYPH_FONT), FW_NORMAL),
             mark: font("Yu Gothic UI", size(MARK_FONT), FW_BOLD),
+            bar_font,
+            list_font,
         }
     }
 }

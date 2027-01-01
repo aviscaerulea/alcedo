@@ -53,6 +53,7 @@ NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
 ROOTS, STATUS, UPDATE, EXCLUSIONS, EXCLUSION_REMOVE, KIND, TEXT, EXCLUSION_ADD, COUNT = 10, 13, 14, 20, 21, 22, 23, 24, 26
 OTHER_INTERVAL, HOTKEY, STARTUP, MESSAGE, SAVE, BM_CLICK = 31, 32, 33, 34, 1, 0xF5
 UPDATE_PLACE, LOCAL_INTERVAL, COLOR, REFLECT, SEARCH_DELAY, SHOW_MARKS = 15, 30, 37, 45, 46, 47
+BAR_FONT, BAR_FONT_CHANGE, LIST_FONT, LIST_FONT_CHANGE, FONT_RESET = range(48, 53)
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 user = C.WinDLL("user32", use_last_error=True)
@@ -673,6 +674,91 @@ def scene_help():
     assert not until(closed, 0.3), "HLP-3: ヘルプの中のクリックで閉じた"
     user.PostMessageW(app.bar, WM_HOTKEY, 1, 0)
     assert until(lambda: not app.visible() and closed()), "HLP-3: 検索バーを閉じてもヘルプが残る"
+
+
+def scene_font():
+    """FNT-1〜FNT-6：検索バーと一覧のフォント"""
+    put("ほげ.txt", "ほげ ふが gjpqy.txt")
+    face = lambda name, bar, size: f'[bar_font]\nface = "{name}"\nsize = {bar}\n[list_font]\nface = "{name}"\nsize = {size}\n'
+
+    def write(fonts):
+        configure(top='close_on_blur = false\ncolor = "dark"')
+        with (DATA / "settings.toml").open("a", encoding="utf-8") as file:
+            file.write(fonts)
+
+    def check(app, bar, row, name):
+        scale, near = app.scale(), lambda value, expected: abs(value - expected * app.scale()) <= 2
+        area, edit = area_of(app.bar), area_of(app.edit)
+        height = lambda: area_of(app.list).top - area_of(app.bar).top
+        item = lambda: user.SendMessageW(app.list, LB_GETITEMHEIGHT, 0, None)
+        assert until(lambda: near(height(), bar) and near(item(), row + 10)), f"{name}: {height()}、{item()} != {bar}、{row + 10}（拡大率 {scale}）"
+        area, edit = area_of(app.bar), area_of(app.edit)
+        assert near(area.top + bar * scale - edit.bottom, 13), f"{name}: 下線の場所がない"
+
+    write(face("Yu Gothic UI", 300, 200))
+    app = App().ready()
+    app.show()
+    app.type("ほげ -ぴよ")
+    assert until(lambda: len(app.items()) == 2)
+    check(app, 85, 70, "FNT-4")
+    assert until(lambda: app.marks()[1]), "FNT-4: 大きな文字で下線が出ない"
+    shoot(app.bar, "large")
+    app.key(VK_F1)
+    assert until(app.help)
+    window = user.FindWindowExW(None, None, "alcedo-help", None)
+    assert area_of(window).top >= area_of(app.list).top, "FNT-4: ヘルプが検索バーに重なる"
+    app.key(VK_ESCAPE)
+    assert until(lambda: not app.help())
+
+    form = app.settings()
+    assert (form.text(BAR_FONT), form.text(LIST_FONT)) == ("Yu Gothic UI 30pt", "Yu Gothic UI 20pt")
+    form.click(FONT_RESET)
+    assert (form.text(BAR_FONT), form.text(LIST_FONT)) == ("Yu Gothic UI 16.5pt", "Yu Gothic UI 12pt"), "FNT-5"
+    check(app, 85, 70, "FNT-2: 保存の前に変わった")
+    time.sleep(0.5)
+    shoot(form.window, "form")
+    form.click(SAVE)
+    check(app, 58, 42, "FNT-2、FNT-5")
+    assert saved()["bar_font"] == {"face": "Yu Gothic UI", "size": 165}
+
+    def choose(button, size):
+        """フォントの選択画面での、大きさの変更と決定"""
+        user.PostMessageW(form.part(button), BM_CLICK, 0, 0)
+        found = lambda: user.FindWindowExW(None, None, "#32770", None)
+        assert until(found), "FNT-1: フォントの選択画面が開かない"
+        dialog = found()
+        part = lambda number: user.GetDlgItem(dialog, number)
+        assert until(lambda: part(0x472) and read_text(part(0x472))), "FNT-1: 選択画面に大きさが出ない"
+        shoot(dialog, f"dialog-{button}")
+        before = read_text(part(0x470)), read_text(part(0x472))
+        if size:
+            user.SendMessageW(part(0x472), WM_SETTEXT, 0, C.create_unicode_buffer(size))
+        user.PostMessageW(part(1), BM_CLICK, 0, 0)
+        assert until(lambda: not user.IsWindow(W.HWND(dialog))), "FNT-1: 選択画面が閉じない"
+        return before
+
+    assert choose(BAR_FONT_CHANGE, None) == ("Yu Gothic UI", "17"), "FNT-1: 選択画面に今のフォントが出ない"
+    assert choose(LIST_FONT_CHANGE, None) == ("Yu Gothic UI", "12"), "FNT-1: 選択画面に今のフォントが出ない"
+    assert (form.text(BAR_FONT), form.text(LIST_FONT)) == ("Yu Gothic UI 16.5pt", "Yu Gothic UI 12pt"), f"FNT-1: 変えずに決めると値が変わる：{form.text(BAR_FONT)}、{form.text(LIST_FONT)}"
+    choose(BAR_FONT_CHANGE, "20")
+    choose(LIST_FONT_CHANGE, "9")
+    assert until(lambda: (form.text(BAR_FONT), form.text(LIST_FONT)) == ("Yu Gothic UI 20pt", "Yu Gothic UI 9pt")), f"FNT-1: {form.text(BAR_FONT)}"
+    form.click(SAVE)
+    check(app, 65, 31, "FNT-1、FNT-4")
+    form.close()
+    App("--quit").exited()
+    assert app.exited()
+
+    write(face("No Such Font", 100, 80))
+    app = App().ready()
+    app.show()
+    app.type("ほげ -ぴよ")
+    assert until(lambda: len(app.items()) == 2)
+    check(app, 44, 28, "FNT-4、FNT-6")
+    shoot(app.bar, "small")
+    form = app.settings()
+    form.click(SAVE)
+    assert saved()["bar_font"] == {"face": "No Such Font", "size": 100}, "FNT-6: 設定が残らない"
 
 
 def scene_open():

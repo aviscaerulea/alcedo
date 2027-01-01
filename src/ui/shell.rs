@@ -3,12 +3,17 @@
 use crate::ui::menu::FIRST_SYSTEM;
 use crate::ui::wide;
 use alcedo::engine::{App, Found};
+use alcedo::settings::Font;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io;
+use std::ops::RangeInclusive;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    DEFAULT_CHARSET, FW_NORMAL, GetDC, GetDeviceCaps, LOGFONTW, LOGPIXELSY, ReleaseDC,
+};
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, MOVE_FILE_FLAGS, MoveFileExW,
 };
@@ -21,6 +26,9 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{CF_UNICODETEXT, OleInitialize};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::UI::Controls::Dialogs::{
+    CF_INITTOLOGFONTSTRUCT, CF_LIMITSIZE, CF_NOSCRIPTSEL, CF_NOVERTFONTS, CHOOSEFONTW, ChooseFontW,
+};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -386,5 +394,51 @@ pub fn pick_folder(owner: HWND) -> Option<String> {
                 .GetDisplayName(SIGDN_FILESYSPATH)
                 .ok()?,
         ))
+    }
+}
+
+/// フォントを選ぶダイアログ。
+///
+/// 選べる大きさは `sizes`（1/10 ポイント）までとし、取り消したときは `None` を返す。
+/// 太字と斜体の指定は受け取らない。
+pub fn pick_font(owner: HWND, now: &Font, sizes: RangeInclusive<u32>) -> Option<Font> {
+    // SAFETY: 渡した構造体は呼び出しの間有効で、受け取った描画先はここで 1 回だけ返す。
+    unsafe {
+        let canvas = GetDC(None);
+        let dpi = GetDeviceCaps(Some(canvas), LOGPIXELSY);
+        ReleaseDC(None, canvas);
+        let height = (now.size as i32 * dpi + 360) / 720;
+        let mut chosen = LOGFONTW {
+            lfHeight: -height,
+            lfWeight: FW_NORMAL.0 as i32,
+            lfCharSet: DEFAULT_CHARSET,
+            ..Default::default()
+        };
+        let units = now.face.encode_utf16();
+        for (slot, unit) in chosen.lfFaceName[..31].iter_mut().zip(units) {
+            *slot = unit;
+        }
+        let mut dialog = CHOOSEFONTW {
+            lStructSize: size_of::<CHOOSEFONTW>() as u32,
+            hwndOwner: owner,
+            lpLogFont: &mut chosen,
+            Flags: CF_INITTOLOGFONTSTRUCT | CF_LIMITSIZE | CF_NOSCRIPTSEL | CF_NOVERTFONTS,
+            nSizeMin: (*sizes.start() / 10) as i32,
+            nSizeMax: (*sizes.end() / 10) as i32,
+            ..Default::default()
+        };
+        if !ChooseFontW(&mut dialog).as_bool() {
+            return None;
+        }
+        // 選択画面は整数のポイントだけを扱うため、初めに出た大きさのまま決めたときは、今の大きさを保つ。
+        let shown = (height * 72 + dpi / 2) / dpi * 10;
+        let size = if dialog.iPointSize == shown {
+            now.size
+        } else {
+            (dialog.iPointSize as u32).clamp(*sizes.start(), *sizes.end())
+        };
+        let end = chosen.lfFaceName.iter().position(|&unit| unit == 0);
+        let face = String::from_utf16_lossy(&chosen.lfFaceName[..end.unwrap_or(32)]);
+        Some(Font { face, size })
     }
 }

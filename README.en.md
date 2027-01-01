@@ -150,6 +150,7 @@ You can mainly change the following.
 
 - Places to search, what to exclude, and how file changes are reflected (detect and reflect together, or reflect at a fixed interval)
 - The number of results shown at once, the spacing between results, the color theme (light or dark), and whether "除く" (exclude) appears under exclusions
+- The font and size of the search bar and the results
 - The delay between typing and searching (100 ms by default; 0 searches immediately on every keystroke)
 - The monitor that shows the search bar, when the search bar closes, the shortcut key, and whether to start with Windows
 

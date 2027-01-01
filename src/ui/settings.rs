@@ -3,15 +3,15 @@
 use crate::ui::bar::Bar;
 use crate::ui::dress::Dress;
 use crate::ui::roots::Roots;
-use crate::ui::shell::pick_folder;
+use crate::ui::shell::{pick_folder, pick_font};
 use crate::ui::theme::{Theme, font};
 use crate::ui::{google as google_form, startup, wide};
 use alcedo::engine::{Exclusion, Status};
 use alcedo::google::{self, Choice};
 use alcedo::scope::Rules;
 use alcedo::settings::{
-    CloseAfter, Color, FEWEST_ROWS, Hotkey, LONGEST_DELAY, LONGEST_INTERVAL, MOST_ROWS, Monitor,
-    Reflect, SHORTEST_INTERVAL, Settings, WIDEST_GAP,
+    BAR_SIZES, CloseAfter, Color, FEWEST_ROWS, Font, Hotkey, LIST_SIZES, LONGEST_DELAY,
+    LONGEST_INTERVAL, MOST_ROWS, Monitor, Reflect, SHORTEST_INTERVAL, Settings, WIDEST_GAP,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::RangeInclusive;
@@ -19,7 +19,7 @@ use std::rc::Rc;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::SystemServices::SS_NOPREFIX;
+use windows::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -30,7 +30,7 @@ use windows::core::{PCWSTR, Result, w};
 
 const CLASS: PCWSTR = w!("alcedo-settings");
 const WIDTH: i32 = 940;
-const HEIGHT: i32 = 544;
+const HEIGHT: i32 = 640;
 const COUNT_TIMER: usize = 1;
 const COUNT_DELAY: u32 = 200;
 
@@ -62,6 +62,11 @@ const MONITOR: i32 = 44;
 const REFLECT: i32 = 45;
 const SEARCH_DELAY: i32 = 46;
 const SHOW_MARKS: i32 = 47;
+const BAR_FONT: i32 = 48;
+const BAR_FONT_CHANGE: i32 = 49;
+const LIST_FONT: i32 = 50;
+const LIST_FONT_CHANGE: i32 = 51;
+const FONT_RESET: i32 = 52;
 const LABEL: i32 = -1;
 
 const KIND_NAME: usize = 0;
@@ -103,6 +108,8 @@ struct Form {
     roots: RefCell<Vec<String>>,
     exclusions: RefCell<Vec<Exclusion>>,
     hotkey: Cell<Hotkey>,
+    bar_font: RefCell<Font>,
+    list_font: RefCell<Font>,
 }
 
 /// 設定画面の表示。
@@ -242,6 +249,8 @@ impl Form {
                 roots: RefCell::new(settings.rules.roots.clone()),
                 exclusions: RefCell::new(exclusions(&settings.rules)),
                 hotkey: Cell::new(settings.hotkey),
+                bar_font: RefCell::new(settings.bar_font.clone()),
+                list_font: RefCell::new(settings.list_font.clone()),
             });
             OPEN.set(Some(form.clone()));
             for name in ["フォルダー名", "フォルダーのパス", "拡張子", "ファイル名"]
@@ -281,6 +290,7 @@ impl Form {
             form.show_exclusions();
             form.show_status();
             form.show_reflect();
+            form.show_fonts();
             Ok(form)
         }
     }
@@ -421,6 +431,23 @@ impl Form {
         let is_used = self.chosen(REFLECT, &REFLECTS) == Reflect::Interval;
         // SAFETY: 自分のウィンドウだけを渡す。
         let _ = unsafe { EnableWindow(self.control(LOCAL_INTERVAL), is_used) };
+    }
+
+    /// 検索バーと一覧のフォントの表示。
+    fn show_fonts(&self) {
+        for (id, font) in [(BAR_FONT, &self.bar_font), (LIST_FONT, &self.list_font)] {
+            let font = font.borrow();
+            let size = f64::from(font.size) / 10.0;
+            self.set_text(id, &format!("{} {size}pt", font.face));
+        }
+    }
+
+    /// 選んだフォントの、画面への反映。
+    fn set_fonts(&self, bar: Font, list: Font) {
+        self.bar_font.replace(bar);
+        self.list_font.replace(list);
+        self.show_fonts();
+        self.set_text(MESSAGE, "「保存」を押すと反映します。");
     }
 
     /// 除外するものと、それに合わせた検索する場所の表示。
@@ -671,6 +698,8 @@ impl Form {
             close_on_blur: self.send(CLOSE_ON_BLUR, BM_GETCHECK, 0, 0) == 1,
             show_marks: self.send(SHOW_MARKS, BM_GETCHECK, 0, 0) == 1,
             hotkey: self.hotkey.get(),
+            bar_font: self.bar_font.borrow().clone(),
+            list_font: self.list_font.borrow().clone(),
             ..self.bar.engine().settings()
         };
         self.write_rules(&mut settings.rules);
@@ -724,6 +753,25 @@ impl Form {
                 self.show_count();
             }
             (REFLECT, CBN_SELCHANGE) => self.show_reflect(),
+            (BAR_FONT_CHANGE, BN_CLICKED) => {
+                let (bar, list) = (
+                    self.bar_font.borrow().clone(),
+                    self.list_font.borrow().clone(),
+                );
+                if let Some(bar) = pick_font(self.window, &bar, BAR_SIZES) {
+                    self.set_fonts(bar, list);
+                }
+            }
+            (LIST_FONT_CHANGE, BN_CLICKED) => {
+                let (bar, list) = (
+                    self.bar_font.borrow().clone(),
+                    self.list_font.borrow().clone(),
+                );
+                if let Some(list) = pick_font(self.window, &list, LIST_SIZES) {
+                    self.set_fonts(bar, list);
+                }
+            }
+            (FONT_RESET, BN_CLICKED) => self.set_fonts(Font::bar(), Font::list()),
             (TEXT, EN_CHANGE) => {
                 // SAFETY: 自分のウィンドウだけを渡す。
                 unsafe { SetTimer(Some(self.window), COUNT_TIMER, COUNT_DELAY, None) };
@@ -753,6 +801,7 @@ fn parts() -> Vec<Part> {
     const KEY: i32 = FIELD | ES_READONLY | TAB;
     const LINES: i32 = ES_MULTILINE | ES_READONLY | WS_VSCROLL.0 as i32;
     const NO_PREFIX: i32 = SS_NOPREFIX.0 as i32;
+    const VALUE: i32 = NO_PREFIX | SS_ENDELLIPSIS.0 as i32;
     const CHOICE: i32 = CBS_DROPDOWNLIST | TAB;
     const CHECK: i32 = BS_AUTOCHECKBOX | TAB;
     const TAB: i32 = WS_TABSTOP.0 as i32;
@@ -914,18 +963,52 @@ fn parts() -> Vec<Part> {
             364,
             26,
         ),
-        (label, "", MESSAGE, NO_PREFIX, 20, 498, 640, 40),
+        (label, "検索バーのフォント", LABEL, 0, 556, 490, 128, 22),
+        (label, "", BAR_FONT, VALUE, 686, 490, 146, 22),
+        (
+            button,
+            "変更(&H)...",
+            BAR_FONT_CHANGE,
+            TAB,
+            836,
+            486,
+            84,
+            30,
+        ),
+        (label, "一覧のフォント", LABEL, 0, 556, 524, 128, 22),
+        (label, "", LIST_FONT, VALUE, 686, 524, 146, 22),
+        (
+            button,
+            "変更(&L)...",
+            LIST_FONT_CHANGE,
+            TAB,
+            836,
+            520,
+            84,
+            30,
+        ),
+        (
+            button,
+            "フォントを初期値に戻す(&I)",
+            FONT_RESET,
+            TAB,
+            692,
+            554,
+            228,
+            30,
+        ),
+        (label, "", MESSAGE, NO_PREFIX, 20, 596, 640, 40),
         (
             button,
             "保存(&S)",
             OK,
             BS_DEFPUSHBUTTON | TAB,
             692,
-            496,
+            594,
             108,
             32,
         ),
-        (button, "閉じる", CANCEL, TAB, 812, 496, 108, 32),
+        (button, "閉じる", CANCEL, TAB, 812, 594, 108, 32),
     ]
 }
 
