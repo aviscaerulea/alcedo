@@ -511,8 +511,15 @@ impl Engine {
     }
 
     /// 前回から変わった分の更新の依頼。
+    ///
+    /// 変更を検知している固定ドライブには依頼しない。
     pub fn update_soon(&self) {
-        self.lock().drives.iter_mut().for_each(|d| d.due = true);
+        let mut state = self.lock();
+        let detects = state.detects();
+        for drive in state.drives.iter_mut().filter(|d| !(detects && d.fixed)) {
+            drive.due = true;
+        }
+        drop(state);
         self.wake.notify_all();
     }
 
@@ -1161,6 +1168,23 @@ mod tests {
         engine.exclude(&exclusion).unwrap();
         assert_eq!(counted, before - len());
         assert_eq!(names(&engine, "資料"), ["資料", "b.txt"]);
+    }
+
+    #[test]
+    fn idx_13_detected_drives_are_not_updated_by_an_operation() {
+        let (engine, _place) = engine("soon");
+        let due = |reflect| {
+            let mut state = engine.lock();
+            state.settings.reflect = reflect;
+            (state.drives[0].fixed, state.drives[0].due) = (true, false);
+            drop(state);
+            engine.update_soon();
+            engine.lock().drives[0].due
+        };
+        assert_eq!(
+            (due(Reflect::Detect), due(Reflect::Interval)),
+            (false, true)
+        );
     }
 
     #[test]
