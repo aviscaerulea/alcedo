@@ -1146,7 +1146,7 @@ def clean(drive, name, work):
 
     ドライブ文字が `work` の下の `drive` 以外に割り当てられていれば、ほかのプログラムのものなので解除しない。
     """
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_SET_VALUE) as key, contextlib.suppress(FileNotFoundError):
+    with contextlib.suppress(FileNotFoundError), winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_SET_VALUE) as key:
         winreg.DeleteValue(key, name)
     with contextlib.suppress(OSError):
         if os.path.samefile(f"{drive}\\", Path(work) / "drive"):
