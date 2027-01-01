@@ -589,11 +589,15 @@ impl Engine {
         })
     }
 
-    /// パスが検索の対象に入るかの判定。
+    /// 削除か改名が索引に関わりうるパスかの判定。
+    ///
+    /// 検索の対象のフォルダーの直下、対象のフォルダー自身、そこへ至る途中のフォルダーのとき `true` を返す。
+    /// ファイル名と拡張子の除外は見ない。
     pub fn covers(&self, path: &str) -> bool {
         let rules = self.lock().settings.rules.clone();
+        let scope = Scope::new(&rules);
         let parent = path.rsplit_once('\\').map_or("", |(parent, _)| parent);
-        matches!(Scope::new(&rules).place(parent), Folder::Inside(_))
+        matches!(scope.place(parent), Folder::Inside(_)) || scope.place(path) != Folder::Dropped
     }
 
     /// 削除と改名の反映。
@@ -1275,6 +1279,18 @@ mod tests {
             .unwrap();
         assert!(engine.undo_exclusion().unwrap());
         assert_eq!(names(&engine, "report")[0], "old-report.txt");
+    }
+
+    #[test]
+    fn act_7_covers_the_places_and_the_folders_above_them() {
+        let (engine, _place) = engine("covers");
+        engine.lock().settings.rules.roots = vec!["D:\\work\\docs".into()];
+        for path in ["D:\\work", "D:\\work\\docs", "D:\\work\\docs\\a.txt"] {
+            assert!(engine.covers(path), "{path}");
+        }
+        for path in ["D:\\other", "D:\\work\\a.txt"] {
+            assert!(!engine.covers(path), "{path}");
+        }
     }
 
     #[test]
