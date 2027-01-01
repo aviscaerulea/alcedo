@@ -501,6 +501,9 @@ def scene_bar():
     assert until(lambda: not app.visible()), "BAR-3: Alt+F4 で閉じない"
     App()
     assert until(app.visible), "BAR-7: 2 つ目の起動で検索バーが開かない"
+    user.SendMessageW(app.bar, WM_ACTIVATE, 1, None)
+    App()
+    assert not until(lambda: not app.visible(), 1), "BAR-7: 表示中に起動し直すと検索バーが閉じる"
 
 
 def scene_delay():

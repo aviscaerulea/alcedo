@@ -1771,11 +1771,10 @@ unsafe extern "system" fn window_proc(
         return result;
     }
     match message {
+        WM_HOTKEY if bar.is_visible() && bar.active.get() => bar.hide(),
         WM_HOTKEY | WM_OPEN => {
             if !bar.is_visible() {
                 bar.show();
-            } else if bar.active.get() {
-                bar.hide();
             } else {
                 bar.focus();
             }
