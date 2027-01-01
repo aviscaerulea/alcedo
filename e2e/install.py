@@ -70,19 +70,29 @@ def check_elevation():
     """引用符を含むパスの、管理者としての実行への受け渡しの検査"""
     program = root / "O'Brien’s" / "ok.cmd"
     program.parent.mkdir()
-    program.write_text('@chcp 65001 >nul\n@>"%~3" echo %~4\n@exit 1\n', encoding="ascii")
     python = sys.executable
+
+    def failure(code):
+        """偽プログラムが `code` で終わるときの、失敗の文（成功なら `None`）"""
+        program.write_text(f'@chcp 65001 >nul\n@>"%~3" echo %~4\n@exit {code}\n', encoding="ascii")
+        try:
+            elevate("place", str(program.parent))
+        except SystemExit as stop:
+            return str(stop)
+        return None
+
     subprocess.run, subprocess.Popen, sys.executable = run_unelevated, start, str(program)
     try:
-        elevate("place", str(program.parent))
-    except SystemExit as stop:
-        if str(program.parent) not in str(stop):
-            sys.exit(f"NG INS-1、INS-9：引用符を含むパスの受け渡しと失敗の表示：{stop}")
-    else:
-        sys.exit("NG INS-9：昇格した側の失敗が伝わらない")
+        failed, succeeded = failure(1), failure(0)
     finally:
         subprocess.run, subprocess.Popen, sys.executable = fake_run, fake_start, python
-    print("OK INS-1、INS-9：引用符を含むパスでの実行と、失敗の表示")
+    if failed is None:
+        sys.exit("NG INS-9：昇格した側の失敗が伝わらない")
+    if str(program.parent) not in failed:
+        sys.exit(f"NG INS-1、INS-9：引用符を含むパスの受け渡しと失敗の表示：{failed}")
+    if succeeded is not None:
+        sys.exit(f"NG INS-1：昇格した側が成功しても失敗になる：{succeeded}")
+    print("OK INS-1、INS-9：引用符を含むパスでの実行と、成功と失敗の判別")
 
 
 def fake_start(command, **_options):
