@@ -1702,7 +1702,7 @@ fn renamed(path: &str, name: &str) -> std::result::Result<String, &'static str> 
     if name == current {
         return Ok(path.to_owned());
     }
-    let name = name.trim_start().trim_end_matches([' ', '.']);
+    let name = name.trim_start_matches(' ').trim_end_matches([' ', '.']);
     if name.is_empty() {
         return Err("名前を入力してください。");
     }
@@ -2178,6 +2178,10 @@ mod tests {
         let path = "C:\\資料\\a.txt";
         assert_eq!(renamed(path, "b.txt").unwrap(), "C:\\資料\\b.txt");
         assert_eq!(renamed(path, " b. ").unwrap(), "C:\\資料\\b");
+        assert_eq!(
+            renamed(path, "\u{3000}b.txt").unwrap(),
+            "C:\\資料\\\u{3000}b.txt"
+        );
         assert!(renamed(path, "..\\b.txt").is_err() && renamed(path, "a:b").is_err());
         assert!(renamed(path, " . ").is_err());
         for name in [" memo.txt", "\u{3000}資料.txt"] {
