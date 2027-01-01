@@ -447,11 +447,12 @@ fn succeed(
         after.read = read.or(after.read);
         after.updated = now();
         after.error = None;
-        if current == rules && (is_new || !after.due) {
-            after.wants_full = false;
-        } else if widens(rules, current) {
+        let is_widened = widens(rules, current);
+        if is_widened {
             after.wants_full = true;
             after.due = true;
+        } else if is_new || (current == rules && !after.due) {
+            after.wants_full = false;
         }
     });
     if is_behind {
@@ -841,6 +842,25 @@ pub(crate) mod tests {
         let found = engine.search("txt", 10).len();
         fs::remove_dir_all(&work).unwrap();
         assert_eq!((wants_full, found), (false, 1));
+    }
+
+    #[test]
+    fn ins_3_an_exclusion_during_a_full_read_ends_the_reservation() {
+        let work = std::env::temp_dir().join(format!("alcedo-narrowed-{}", std::process::id()));
+        let engine = sample(&work, &["a.txt", "b.bak"]);
+        let started = {
+            let drive = &mut engine.lock().drives[0];
+            (drive.wants_full, drive.due) = (true, false);
+            drive.clone()
+        };
+        let rules = engine.settings().rules;
+        engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
+        let index = Some((*started.index).clone());
+        let position = Position::default();
+        succeed(&engine, &rules, &started, index, position, None, false);
+        let wants_full = engine.lock().drives[0].wants_full;
+        fs::remove_dir_all(&work).unwrap();
+        assert!(!wants_full);
     }
 
     #[test]
