@@ -503,11 +503,14 @@ impl Form {
         }
         match self.send(KIND, CB_GETCURSEL, 0, 0) as usize {
             KIND_NAME => Some(Exclusion::Name(text.to_owned())),
-            KIND_PATH => Some(Exclusion::Path(if is_full_path(text) {
-                text.replace('/', "\\").trim_end_matches('\\').to_owned()
-            } else {
-                text.to_owned()
-            })),
+            KIND_PATH => {
+                let path = text.replace('/', "\\");
+                Some(Exclusion::Path(if is_full_path(&path) {
+                    path.trim_end_matches('\\').to_owned()
+                } else {
+                    text.to_owned()
+                }))
+            }
             KIND_FILE => Some(Exclusion::File(text.to_owned())),
             _ => {
                 let extension = text.trim_start_matches('.');

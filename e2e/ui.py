@@ -914,9 +914,12 @@ def scene_settings():
     user.SendMessageW(form.part(EXCLUSIONS), LB_SETCURSEL, 0, None)
     form.click(EXCLUSION_REMOVE)
     form.choose_kind(1)
-    form.write(TEXT, f"{TOP}/log")
     counted = lambda: form.text(COUNT).startswith("追加すると ") and not form.text(COUNT).startswith("追加すると 0 件")
-    assert until(counted), f"EXC-6: 「/」で区切ったフォルダーが当たらない：{form.text(COUNT)}"
+    for path in [f"{TOP}/log", f"{TOP}/log".replace("\\", "/")]:
+        form.write(TEXT, "")
+        assert until(lambda: form.text(COUNT) == ""), "EXC-6: 入力を消しても件数が残る"
+        form.write(TEXT, path)
+        assert until(counted), f"EXC-6: 「/」で区切ったフォルダーが当たらない：{path}: {form.text(COUNT)}"
     form.write(TEXT, "")
     listed = list_items(form.part(EXCLUSIONS))
     for kind, text, said in [(2, ".", ""), (0, "foo*", "使えません"), (2, "tar.gz", "「ファイル名」")]:
