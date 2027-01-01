@@ -12,7 +12,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_ACTION_ADDED, FILE_ACTION_RENAMED_NEW_NAME, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_DIR_NAME,
     FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_INFORMATION,
-    GetDriveTypeW, ReadDirectoryChangesW,
+    GetDriveTypeW, GetLongPathNameW, ReadDirectoryChangesW,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
@@ -27,6 +27,8 @@ const NAME_AT: usize = std::mem::offset_of!(FILE_NOTIFY_INFORMATION, FileName);
 /// 作ったスレッドが終わると、監視も終わる。
 pub struct Watch {
     folder: File,
+    /// `\\?\` を付け、末尾の `\` を除いた、監視しているドライブの直下の長い名前。
+    top: String,
     pending: Box<Pending>,
     appeared: Vec<String>,
 }
@@ -50,8 +52,10 @@ impl Watch {
         let is_remote = unsafe { GetDriveTypeW(&HSTRING::from(top)) } == DRIVE_REMOTE;
         // ReadDirectoryChangesW は、ネットワーク越しでは 64KB を超えるバッファを受け付けない。
         let size = if is_remote { REMOTE_BUFFER } else { BUFFER };
+        let whole = format!(r"\\?\{}", top.trim_end_matches('\\'));
         let mut watch = Watch {
             folder,
+            top: long_name(&whole).unwrap_or(whole),
             pending: Box::new(Pending {
                 buffer: vec![0; size / 4],
                 state: OVERLAPPED::default(),
@@ -140,16 +144,27 @@ impl Watch {
                 .map(|&unit| u16::from_le_bytes(unit))
                 .collect();
             let path = String::from_utf16_lossy(&units);
-            folders.push(path.rsplit_once('\\').map_or("", |(p, _)| p).to_owned());
+            folders.push(self.long(path.rsplit_once('\\').map_or("", |(p, _)| p)));
             let action = number(at + 4) as u32;
             if [FILE_ACTION_ADDED.0, FILE_ACTION_RENAMED_NEW_NAME.0].contains(&action) {
-                appeared.push(path);
+                appeared.push(self.long(&path));
             }
             match number(at) {
                 0 => return (folders, appeared),
                 next => at += next,
             }
         }
+    }
+
+    /// 短い名前を含む相対パスの、長い名前への変換。
+    fn long(&self, path: &str) -> String {
+        if !path.contains('~') {
+            return path.to_owned();
+        }
+        let prefix = format!("{}\\", self.top);
+        long_name(&format!("{prefix}{path}"))
+            .and_then(|whole| whole.strip_prefix(&prefix).map(str::to_owned))
+            .unwrap_or_else(|| path.to_owned())
     }
 
     /// 監視に使うハンドル。
@@ -170,10 +185,19 @@ impl Drop for Watch {
     }
 }
 
+/// パスの、短い名前を長い名前に直したもの。
+fn long_name(path: &str) -> Option<String> {
+    let mut buffer = vec![0u16; 1 << 15];
+    // SAFETY: 渡した文字列と書き込み先は呼び出しの間有効である。
+    let len = unsafe { GetLongPathNameW(&HSTRING::from(path), Some(&mut buffer)) } as usize;
+    (len > 0 && len < buffer.len()).then(|| String::from_utf16_lossy(&buffer[..len]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
 
     #[test]
     fn idx_8_reports_folders_whose_contents_changed() {
@@ -193,6 +217,35 @@ mod tests {
         assert_eq!(watch.take(), Some(vec![]));
         drop(watch);
         fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn idx_8_short_names_are_reported_as_long_ones() {
+        let top = std::env::temp_dir().join(format!("alcedo-short-{}", std::process::id()));
+        let long = "long folder name";
+        fs::create_dir_all(top.join(long)).unwrap();
+        let mut buffer = [0u16; 1024];
+        // SAFETY: 渡した文字列と書き込み先は呼び出しの間有効である。
+        let len = unsafe {
+            GetShortPathNameW(
+                &HSTRING::from(top.join(long).as_os_str()),
+                Some(&mut buffer),
+            )
+        };
+        let whole = String::from_utf16_lossy(&buffer[..len as usize]);
+        let short = whole.rsplit('\\').next().unwrap();
+        // 短い名前を作らないドライブでは、検査できない。
+        if !short.contains('~') {
+            fs::remove_dir_all(&top).unwrap();
+            return;
+        }
+        let mut watch = Watch::open(top.to_str().unwrap()).unwrap();
+        assert_eq!(watch.long(short), long);
+        fs::write(top.join(short).join("a.txt"), "").unwrap();
+        let seen = watch.take().unwrap();
+        drop(watch);
+        fs::remove_dir_all(&top).unwrap();
+        assert!(seen.contains(&long.to_owned()), "{seen:?}");
     }
 
     #[test]
