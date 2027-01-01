@@ -1,8 +1,8 @@
 //! 検索バーから開いたものの履歴。
 
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::Path;
 
 const LIMIT: usize = 500;
@@ -37,7 +37,10 @@ impl History {
     /// 履歴の保存。
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let working = path.with_extension("new");
-        fs::write(&working, toml::to_string(self).map_err(io::Error::other)?)?;
+        let mut file = File::create(&working)?;
+        file.write_all(toml::to_string(self).map_err(io::Error::other)?.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
         fs::rename(working, path)
     }
 
