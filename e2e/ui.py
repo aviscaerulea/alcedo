@@ -1167,7 +1167,7 @@ def run_scene(letter, name, own_name, folder):
     DATA.mkdir()
     FILES.mkdir(parents=True)
     DRIVE = f"{letter}:"
-    KEY = 0x7C + 90 - ord(letter)
+    KEY = 0x87 - (ord("Z") - ord(letter))
     TOP = f"{DRIVE}\\files"
     subprocess.run(["subst", DRIVE, str(work / "drive")], check=True)
     # 空の値は Windows が環境変数ごと消し、本物の GitHub に問い合わせるため、URL でない値で問い合わせを止める。
