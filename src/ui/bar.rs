@@ -1069,6 +1069,9 @@ impl Bar {
             return;
         };
         self.close_help();
+        if self.name_problem.take().is_some() {
+            self.resize();
+        }
         let name = path.rsplit('\\').next().unwrap_or(&path);
         let stem = match self.selected() {
             Some(Found::File { folder: false, .. }) => name.rsplit_once('.').map(|(stem, _)| stem),

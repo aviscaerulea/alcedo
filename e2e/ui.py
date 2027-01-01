@@ -673,6 +673,13 @@ def scene_help():
     user.SendMessageW(name, WM_SETTEXT, 0, C.create_unicode_buffer("a:b"))
     user.PostMessageW(name, WM_KEYDOWN, VK_RETURN, 0)
     assert until(lambda: height() > plain) and renaming(), "ACT-4: 使えない名前の理由が出ない"
+    press(app.list, 5 << 16 | 20, WM_RBUTTONDOWN)
+    press(app.list, 5 << 16 | 20, WM_RBUTTONUP)
+    app.choose("M")
+    assert until(lambda: height() == plain) and renaming(), "ACT-4: 名前の入力を始め直しても、前の理由が残る"
+    user.SendMessageW(name, WM_SETTEXT, 0, C.create_unicode_buffer("a:b"))
+    user.PostMessageW(name, WM_KEYDOWN, VK_RETURN, 0)
+    assert until(lambda: height() > plain)
     user.PostMessageW(name, WM_KEYDOWN, VK_ESCAPE, 0)
     assert until(lambda: not renaming() and height() == plain), "ACT-4: 名前の入力をやめても理由が残る"
     strip = lambda: (image := capture(app.bar))[2][-round(30 * scale) * image[0] * 4:]
