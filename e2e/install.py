@@ -235,6 +235,25 @@ try:
     check("INS-1、INS-7：更新", new, new, new, True)
     if SETTINGS.read_text(encoding="utf-8") != "利用者の設定":
         sys.exit("NG INS-7：更新で設定が変わった")
+
+    def fail_to_quit(command, **options):
+        """置こうとしている本体の終了だけが失敗する偽物"""
+        if command == [str(BUILT / "alcedo.exe"), "--quit"]:
+            raise OSError("終了できない")
+        return fake_run(command, **options)
+
+    subprocess.run = fail_to_quit
+    calls.clear()
+    try:
+        target.install(BUILT)
+        sys.exit("NG INS-9：終了に失敗しても更新を続けた")
+    except OSError:
+        pass
+    finally:
+        subprocess.run = fake_run
+    if calls[-1:] != [("alcedo.exe", "起動")]:
+        sys.exit(f"NG INS-9：終了に失敗した更新の後に起動し直さない：{calls}")
+    print("OK INS-9：終了に失敗した更新の後の起動し直し")
     check_refused("INS-9：更新の承認を断った", lambda: target.install(BUILT), "alcedo.exe")
     check("INS-9：更新の承認を断った", new, new, new, True)
     check_refused("INS-9：取り外しの承認を断った", target.uninstall, "alcedo.exe")

@@ -170,8 +170,8 @@ def start(program):
 @contextlib.contextmanager
 def stopped(*others):
     """動いている alcedo を終了させて行う処理。失敗した場合は、導入済みのものを起動し直す"""
-    quit_running(*others)
     try:
+        quit_running(*others)
         yield
     except BaseException:
         for program in installed()[:1]:
