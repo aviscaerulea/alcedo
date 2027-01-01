@@ -36,7 +36,11 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let command = match parse(env::args().skip(1)) {
+    let command = match parse(
+        env::args_os()
+            .skip(1)
+            .map(|a| a.to_string_lossy().into_owned()),
+    ) {
         Ok(command) => command,
         Err(problem) => {
             eprint!("{problem}\n\n{USAGE}");

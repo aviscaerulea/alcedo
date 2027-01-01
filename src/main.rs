@@ -54,7 +54,7 @@ fn main() -> ExitCode {
 
 /// 起動から終了まで。
 fn run(name: &str) -> Result<(), Box<dyn Error>> {
-    let quit = env::args()
+    let quit = env::args_os()
         .nth(1)
         .is_some_and(|argument| argument == "--quit");
     let start = Instant::now();
