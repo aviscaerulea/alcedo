@@ -852,6 +852,12 @@ def scene_exclude():
     app.choose("1")
     app.type("txt")
     assert until(lambda: sorted(app.items()) == [f"{TOP}\\d.txt", f"{TOP}\\work\\log\\a.txt"]), "EXC-2: 右クリックで除外できない"
+    app.key(ord("X"), WM_SYSKEYDOWN)
+    shown = lambda: user.IsWindowVisible(W.HWND(user.FindWindowExW(None, None, "#32768", None)))
+    assert until(shown), "メニューが現れない"
+    user.PostMessageW(app.bar, WM_ACTIVATE, 0, 0)
+    assert repeat(lambda: user.PostMessageW(app.bar, WM_KEYDOWN, VK_ESCAPE, 0), lambda: not shown()), "メニューが閉じない"
+    assert until(lambda: not app.visible()), "CLS-2: メニューの表示中に前面を離れた検索バーが閉じない"
 
 
 def scene_settings():

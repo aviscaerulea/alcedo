@@ -1199,7 +1199,23 @@ impl Bar {
             None => {}
         }
         self.busy.set(false);
+        if action.is_none() && self.close_if_left() {
+            return;
+        }
         self.search_missed();
+    }
+
+    /// 前面を離れていた場合の、設定に従った終了。閉じたとき `true` を返す。
+    fn close_if_left(&self) -> bool {
+        let stays = self.active.get()
+            || self.busy.get()
+            || self.stays.get()
+            || !self.is_visible()
+            || !self.engine.settings().close_on_blur;
+        if !stays {
+            self.hide();
+        }
+        !stays
     }
 
     /// 除外の追加。
@@ -1782,10 +1798,7 @@ unsafe extern "system" fn window_proc(
         WM_ACTIVATE if low(wparam.0 as isize) == WA_INACTIVE => {
             bar.active.set(false);
             bar.close_help();
-            let stays = bar.busy.get() || bar.stays.get() || !bar.engine.settings().close_on_blur;
-            if !stays && bar.is_visible() {
-                bar.hide();
-            }
+            bar.close_if_left();
         }
         WM_ACTIVATE => {
             bar.active.set(true);
