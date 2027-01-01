@@ -913,6 +913,11 @@ def scene_settings():
     assert list_items(form.part(EXCLUSIONS)) == ["フォルダー名：log"], "EXC-4: 取り消すと、未保存の除外まで消える"
     user.SendMessageW(form.part(EXCLUSIONS), LB_SETCURSEL, 0, None)
     form.click(EXCLUSION_REMOVE)
+    form.choose_kind(1)
+    form.write(TEXT, f"{TOP}/log")
+    counted = lambda: form.text(COUNT).startswith("追加すると ") and not form.text(COUNT).startswith("追加すると 0 件")
+    assert until(counted), f"EXC-6: 「/」で区切ったフォルダーが当たらない：{form.text(COUNT)}"
+    form.write(TEXT, "")
     form.choose_kind(3)
     assert until(lambda: "~$*" in form.text(COUNT)), "EXC-6: 書き方の例が出ない"
     form.write(TEXT, "KEEP.*")
