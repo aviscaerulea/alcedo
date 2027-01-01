@@ -101,7 +101,9 @@ fn check(work: &Path) -> Vec<String> {
     store::save(&index, &settings.rules, &saved.index, lost, saved.updated).unwrap();
     let (again, updated) = start(&data);
     let mut times = Vec::new();
+    let deadline = Instant::now() + LIMIT;
     while updated.try_recv().is_err() {
+        assert!(Instant::now() < deadline, "更新が終わらない");
         let begin = Instant::now();
         assert!(
             !again.search("alcedocheck-keep", 200).is_empty(),
