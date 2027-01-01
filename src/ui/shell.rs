@@ -256,11 +256,13 @@ pub fn launch_indexer(task: &str) -> io::Result<()> {
 ///
 /// 同じ名前のものが既にある場合は、上書きせずにエラーを返す。
 pub fn rename(from: &str, to: &str) -> Result<()> {
-    let is_long = [from, to]
-        .iter()
-        .any(|p| p.encode_utf16().count() >= MAX_PATH as usize);
+    // 通常のパスでは、Windows が名前の末尾のピリオドと空白を落とし、別の項目を指す。
+    let is_literal = [from, to].iter().any(|p| {
+        p.encode_utf16().count() >= MAX_PATH as usize
+            || p.split('\\').any(|name| name.ends_with(['.', ' ']))
+    });
     let full = |path: &str| {
-        HSTRING::from(if is_long {
+        HSTRING::from(if is_literal {
             format!(r"\\?\{path}")
         } else {
             path.to_owned()
@@ -497,5 +499,32 @@ mod tests {
         });
         fs::remove_dir_all(whole(&top)).unwrap();
         assert_eq!(results, [true, true]);
+    }
+
+    #[test]
+    fn act_4_renames_the_item_whose_name_ends_with_a_dot_or_space() {
+        let top = std::env::temp_dir().join(format!("alcedo-dot-{}", std::process::id()));
+        let whole = |path: &PathBuf| PathBuf::from(format!(r"\\?\{}", path.display()));
+        for (folder, file) in [
+            ("資料", "plain.txt"),
+            ("資料.", "dot.txt"),
+            ("資料 ", "space.txt"),
+        ] {
+            fs::create_dir_all(whole(&top.join(folder))).unwrap();
+            fs::write(whole(&top.join(folder).join(file)), "").unwrap();
+        }
+        let renamed = [
+            ("資料.\\dot.txt", "資料.\\b.txt"),
+            ("資料.", "資料2"),
+            ("資料 ", "資料3"),
+        ]
+        .map(|(from, to)| {
+            let name = |path: &str| top.join(path).to_str().unwrap().to_owned();
+            rename(&name(from), &name(to)).is_ok()
+        });
+        let found = ["資料\\plain.txt", "資料2\\b.txt", "資料3\\space.txt"]
+            .map(|path| whole(&top.join(path)).exists());
+        fs::remove_dir_all(whole(&top)).unwrap();
+        assert_eq!((renamed, found), ([true; 3], [true; 3]));
     }
 }
