@@ -190,11 +190,20 @@ fn key_text(key: u32) -> String {
     if code == VK_SPACE {
         return "Space".to_owned();
     }
+    if code == VK_PAUSE {
+        return "Pause".to_owned();
+    }
+    let is_extended = (VK_PRIOR.0..=VK_DOWN.0).contains(&code.0)
+        || [VK_INSERT, VK_DELETE, VK_NUMLOCK].contains(&code);
     let mut name = [0u16; 32];
     // SAFETY: ポインタは呼び出しの間有効なバッファだけを指す。
     let length = unsafe {
         let scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC_EX);
-        let extended = if scan & 0xFF00 != 0 { 1 << 24 } else { 0 };
+        let extended = if is_extended || scan & 0xFF00 != 0 {
+            1 << 24
+        } else {
+            0
+        };
         GetKeyNameTextW(((scan & 0xFF) << 16 | extended) as i32, &mut name)
     };
     String::from_utf16_lossy(&name[..length as usize])
@@ -1303,6 +1312,14 @@ mod tests {
             }),
             "Win + Q"
         );
+        for (key, name) in [
+            (VK_LEFT, "Left"),
+            (VK_DELETE, "Delete"),
+            (VK_NUMLOCK, "Num Lock"),
+            (VK_PAUSE, "Pause"),
+        ] {
+            assert_eq!(key_text(key.0.into()), name);
+        }
     }
 
     #[test]
