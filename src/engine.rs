@@ -233,8 +233,8 @@ impl Engine {
             } else if let Some(&(at, id)) = places.get(key.as_str())
                 && !drives[at].index.is_hidden(id)
                 && let Some(grade) = drives[at].index.grade(&query, id)
+                && shown.insert((at, id))
             {
-                shown.insert((at, id));
                 let list = if grade > 0 {
                     &mut by_name
                 } else {
@@ -1234,6 +1234,22 @@ mod tests {
             .collect();
         assert!(found.contains(&"D:\\log\\log".to_owned()), "{found:?}");
         assert!(!found.contains(&"D:\\log".to_owned()), "{found:?}");
+    }
+
+    #[test]
+    fn fnd_3_a_file_opened_under_two_cases_is_shown_once() {
+        let (engine, _place) = engine("cases");
+        for path in ["D:\\report.txt", "D:\\Report.txt"] {
+            engine
+                .opened(&Found::File {
+                    path: path.into(),
+                    folder: false,
+                })
+                .unwrap();
+        }
+        let found = names(&engine, "report");
+        let times = found.iter().filter(|name| *name == "report.txt").count();
+        assert_eq!(times, 1, "{found:?}");
     }
 
     #[test]
