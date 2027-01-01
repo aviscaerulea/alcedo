@@ -721,6 +721,10 @@ impl Form {
             Err(e) => self.set_text(MESSAGE, &format!("保存できません：{e}")),
         }
         self.bar.use_hotkey(self.bar.engine().settings().hotkey);
+        // SAFETY: 引数を取らず、フォーカスのある部品を返すだけである。
+        if unsafe { GetFocus() } == self.control(HOTKEY) {
+            self.bar.suspend_hotkey();
+        }
         self.bar.settings_changed();
         self.refresh_theme();
         self.show_status();
