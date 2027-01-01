@@ -427,7 +427,18 @@ impl Engine {
                 drive.index = before.index;
                 drive.position = before.position;
                 drive.read = before.read;
-                drive.opened = before.opened;
+                let mut opened = before.opened;
+                let added: Vec<String> = drive
+                    .opened
+                    .iter()
+                    .map(|(path, _)| path)
+                    .filter(|path| !opened.iter().any(|(p, _)| p == *path))
+                    .cloned()
+                    .collect();
+                if !added.is_empty() {
+                    opened.extend(places(&drive.index, &added));
+                }
+                drive.opened = opened;
                 drive.due |= is_followed;
             }
             if !is_followed && (!is_same || is_passed) {
@@ -1250,6 +1261,20 @@ mod tests {
         let found = names(&engine, "report");
         let times = found.iter().filter(|name| *name == "report.txt").count();
         assert_eq!(times, 1, "{found:?}");
+    }
+
+    #[test]
+    fn fnd_3_exc_4_a_file_opened_before_the_undo_stays_first() {
+        let (engine, _place) = engine("opened-undo");
+        engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
+        engine
+            .opened(&Found::File {
+                path: "D:\\old-report.txt".into(),
+                folder: false,
+            })
+            .unwrap();
+        assert!(engine.undo_exclusion().unwrap());
+        assert_eq!(names(&engine, "report")[0], "old-report.txt");
     }
 
     #[test]
