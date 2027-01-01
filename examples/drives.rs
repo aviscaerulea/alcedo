@@ -96,7 +96,7 @@ fn check(work: &Path) -> Vec<String> {
     put("alcedocheck-later.txt");
     let lost = Position {
         journal: saved.position.journal.wrapping_add(1),
-        ..saved.position
+        next: alcedo::journal::Journal::open(&drive).unwrap().end().next,
     };
     store::save(&index, &settings.rules, &saved.index, lost, saved.updated).unwrap();
     let (again, updated) = start(&data);
