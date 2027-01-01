@@ -1291,7 +1291,7 @@ mod tests {
     }
 
     #[test]
-    fn idx_11_a_change_during_an_update_survives_it() {
+    fn act_7_a_change_during_an_update_survives_it() {
         let (engine, _place) = engine("edit");
         let rules = engine.settings().rules;
         let read_before = (*engine.lock().drives[0].index).clone();
@@ -1323,7 +1323,7 @@ mod tests {
     }
 
     #[test]
-    fn set_1_places_are_added_and_removed() {
+    fn set_2_places_are_added_and_removed() {
         let (engine, _place) = engine("places");
         let mut settings = engine.settings();
         settings.rules.roots = vec!["e:\\work".into()];

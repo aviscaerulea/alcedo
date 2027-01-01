@@ -1292,7 +1292,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn set_1_names_hotkeys() {
+    fn names_hotkeys() {
         assert_eq!(hotkey_text(Settings::default().hotkey), "Alt + Space");
         assert_eq!(
             hotkey_text(Hotkey {
@@ -1334,7 +1334,7 @@ mod tests {
     }
 
     #[test]
-    fn set_1_accepts_only_paths_with_a_drive() {
+    fn accepts_only_paths_with_a_drive() {
         assert!(is_full_path("C:\\Users") && is_full_path("D:"));
         assert!(
             !is_full_path("\\\\server\\share")

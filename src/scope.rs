@@ -415,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn set_1_limits_to_chosen_folder() {
+    fn limits_to_chosen_folder() {
         let scope = Scope::new(&Rules {
             roots: list(&["D:\\work\\docs"]),
             ..Rules::default()
