@@ -52,7 +52,7 @@ pub fn idle_roots(rules: &Rules) -> Vec<Option<Idle>> {
     let names: Vec<_> = rules
         .folder_names
         .iter()
-        .map(|name| normalize(name.trim()))
+        .map(|name| normalize(name))
         .collect();
     let excluded = |root: &Vec<String>| {
         (1..=root.len()).find_map(|depth| {
@@ -122,12 +122,12 @@ impl Scope {
             folder_names: rules
                 .folder_names
                 .iter()
-                .map(|n| normalize(n.trim()).into_owned())
+                .map(|n| normalize(n).into_owned())
                 .collect(),
             extensions: rules
                 .extensions
                 .iter()
-                .map(|e| normalize(e.trim().trim_start_matches('.')).into_owned())
+                .map(|e| normalize(e.trim_start_matches('.')).into_owned())
                 .collect(),
             file_names: rules
                 .file_names

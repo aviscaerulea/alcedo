@@ -346,11 +346,11 @@ impl Engine {
                 _ => 0,
             },
             Exclusion::Name(name) => {
-                let name = normalize(name.trim());
+                let name = normalize(name);
                 index.count_removed(|id| index.normalized_name(id) == name, |_| false)
             }
             Exclusion::Extension(extension) => {
-                let extension = normalize(extension.trim().trim_start_matches('.'));
+                let extension = normalize(extension.trim_start_matches('.'));
                 index.count_removed(|_| false, |name| scope::extension(name) == Some(&extension))
             }
             Exclusion::File(pattern) => {
@@ -1129,6 +1129,38 @@ mod tests {
                 .is_empty()
         );
         assert!(!engine.undo_exclusion().unwrap());
+    }
+
+    #[test]
+    fn exc_1_exc_3_a_leading_space_is_part_of_the_name() {
+        let (engine, _place) = engine("space");
+        let rules = engine.settings().rules;
+        let scope = Scope::new(&rules);
+        let mut b = Builder::new(&scope, "D:", 5);
+        for (record, name) in [(10, "\u{3000}資料"), (11, "資料")] {
+            b.folder(Item {
+                record,
+                parent: 5,
+                modified: 0,
+                name,
+            });
+        }
+        let mut b = b.files();
+        for (record, parent, name) in [(20, 10, "a.txt"), (21, 11, "b.txt")] {
+            b.file(Item {
+                record,
+                parent,
+                modified: 0,
+                name,
+            });
+        }
+        engine.commit("D:", b.finish(), true, &rules, |_, _| ());
+        let exclusion = Exclusion::Name("\u{3000}資料".into());
+        let len = || engine.lock().drives[0].index.len();
+        let (counted, before) = (engine.count(&exclusion), len());
+        engine.exclude(&exclusion).unwrap();
+        assert_eq!(counted, before - len());
+        assert_eq!(names(&engine, "資料"), ["資料", "b.txt"]);
     }
 
     #[test]
