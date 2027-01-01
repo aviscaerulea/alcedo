@@ -5,6 +5,7 @@ use crate::scope::Rules;
 use std::env;
 use std::fs;
 use std::io;
+use std::path::Path;
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
 use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::core::HSTRING;
@@ -60,7 +61,15 @@ fn label(drive: &str) -> Option<String> {
 /// 共有ドライブの名前の一覧。
 pub fn shared_drives(drive: &str) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
-    for entry in fs::read_dir(format!("{drive}\\{SHARED_DRIVES}"))? {
+    let entries = match fs::read_dir(format!("{drive}\\{SHARED_DRIVES}")) {
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound && Path::new(&format!("{drive}\\")).is_dir() =>
+        {
+            return Ok(Vec::new());
+        }
+        other => other?,
+    };
+    for entry in entries {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
             names.push(entry.file_name().to_string_lossy().into_owned());
@@ -272,6 +281,16 @@ mod tests {
             chosen,
             choice(true, false, &[("営業", false), ("開発", true)])
         );
+    }
+
+    #[test]
+    fn ggl_1_no_shared_drives_is_an_empty_list() {
+        let top = std::env::temp_dir().join(format!("alcedo-google-none-{}", std::process::id()));
+        fs::create_dir_all(&top).unwrap();
+        let found = shared_drives(top.to_str().unwrap());
+        fs::remove_dir_all(&top).unwrap();
+        assert!(found.unwrap().is_empty());
+        assert!(shared_drives(top.to_str().unwrap()).is_err());
     }
 
     #[test]
