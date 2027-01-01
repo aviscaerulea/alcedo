@@ -504,12 +504,8 @@ impl Form {
         match self.send(KIND, CB_GETCURSEL, 0, 0) as usize {
             KIND_NAME => Some(Exclusion::Name(text.to_owned())),
             KIND_PATH => {
-                let path = text.replace('/', "\\");
-                Some(Exclusion::Path(if is_full_path(&path) {
-                    path.trim_end_matches('\\').to_owned()
-                } else {
-                    text.to_owned()
-                }))
+                let path = full_path(text).unwrap_or_else(|| text.to_owned());
+                Some(Exclusion::Path(path))
             }
             KIND_FILE => Some(Exclusion::File(text.to_owned())),
             _ => {
@@ -1135,6 +1131,15 @@ fn is_full_path(path: &str) -> bool {
         && matches!(bytes.get(2), None | Some(b'\\'))
 }
 
+/// 区切りを 1 つずつの「\」にそろえたパス。ドライブから始まらない場合は `None`。
+fn full_path(text: &str) -> Option<String> {
+    let path = text.replace('/', "\\");
+    is_full_path(&path).then(|| {
+        let parts: Vec<&str> = path.split('\\').filter(|part| !part.is_empty()).collect();
+        parts.join("\\")
+    })
+}
+
 /// 1 つのドライブの状態を示す文。
 fn status_line(status: &Status) -> String {
     let count = grouped(status.count);
@@ -1396,5 +1401,15 @@ mod tests {
                 && !is_full_path("Users")
                 && !is_full_path("C:Users")
         );
+    }
+
+    #[test]
+    fn exc_6_treats_repeated_separators_as_one() {
+        let same = |text: &str, path: &str| assert_eq!(full_path(text).as_deref(), Some(path));
+        same("C:\\\\Users\\\\foo", "C:\\Users\\foo");
+        same("C:/work//log/", "C:\\work\\log");
+        same("D:", "D:");
+        assert_eq!(full_path("\\\\server\\share"), None);
+        assert_eq!(full_path("Users//foo"), None);
     }
 }

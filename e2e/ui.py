@@ -947,11 +947,11 @@ def scene_settings():
     form.click(EXCLUSION_REMOVE)
     form.choose_kind(1)
     counted = lambda: form.text(COUNT).startswith("追加すると ") and not form.text(COUNT).startswith("追加すると 0 件")
-    for path in [f"{TOP}/log", f"{TOP}/log".replace("\\", "/")]:
+    for path in [f"{TOP}/log", f"{TOP}/log".replace("\\", "/"), f"{TOP}\\log".replace("\\", "\\\\"), f"{TOP}//log"]:
         form.write(TEXT, "")
         assert until(lambda: form.text(COUNT) == ""), "EXC-6: 入力を消しても件数が残る"
         form.write(TEXT, path)
-        assert until(counted), f"EXC-6: 「/」で区切ったフォルダーが当たらない：{path}: {form.text(COUNT)}"
+        assert until(counted), f"EXC-6: 区切りの書き方が違うフォルダーが当たらない：{path}: {form.text(COUNT)}"
     form.write(TEXT, "")
     listed = list_items(form.part(EXCLUSIONS))
     refused = [
