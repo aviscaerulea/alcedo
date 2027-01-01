@@ -9,6 +9,7 @@ use crate::protocol::Node;
 use crate::scope::Scope;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::windows::fs::MetadataExt;
@@ -115,6 +116,14 @@ pub fn reread(
         })
         .build()
         .map_err(io::Error::other)?;
+    // 通常のパスでは、Windows がフォルダー名の末尾のピリオドと空白を落とす。
+    let top = if top.as_os_str().as_encoded_bytes().starts_with(br"\\?\") {
+        top
+    } else {
+        let mut whole = OsString::from(r"\\?\");
+        whole.push(&top);
+        PathBuf::from(whole)
+    };
     let contents = Contents::new(old);
     let list = |place: &Place| match place.old.filter(|_| !place.whole) {
         Some(id) if !stale.folders.contains(&*normalize(&place.path)) => Ok(contents.of(id)),
@@ -303,6 +312,29 @@ mod tests {
         assert_eq!(
             paths,
             ["X:\\資料", "X:\\資料\\深い", "X:\\資料\\深い\\見積.xlsx"]
+        );
+    }
+
+    #[test]
+    fn idx_3_a_trailing_period_is_part_of_the_folder_name() {
+        let top = std::env::temp_dir().join(format!("alcedo-period-{}", std::process::id()));
+        let mut whole = OsString::from(r"\\?\");
+        whole.push(&top);
+        let whole = PathBuf::from(whole);
+        for (folder, file) in [("資料", "a.txt"), ("資料.", "b.txt")] {
+            fs::create_dir_all(whole.join(folder)).unwrap();
+            fs::write(whole.join(folder).join(file), "").unwrap();
+        }
+        let index = read_folders(top, "X:", &scope(), || false);
+        fs::remove_dir_all(&whole).unwrap();
+        assert_eq!(
+            paths(&index.unwrap()),
+            [
+                "X:\\資料",
+                "X:\\資料.",
+                "X:\\資料.\\b.txt",
+                "X:\\資料\\a.txt"
+            ]
         );
     }
 
