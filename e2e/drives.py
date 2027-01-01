@@ -24,9 +24,9 @@ work = Path(sys.argv[1]).resolve() / f"alcedo-drives-{os.getpid()}"
 work.mkdir()
 try:
     report = work / "report.txt"
-    inner = subprocess.list2cmdline([str(work), str(report)]).replace("'", "''")
-    command = f"Start-Process '{PROGRAM}' -ArgumentList '{inner}' -Verb RunAs -WindowStyle Hidden -Wait"
-    subprocess.run(["pwsh", "-NoProfile", "-Command", command], check=True)
+    command = "Start-Process $env:ALCEDO_DRIVES_PROGRAM -ArgumentList $env:ALCEDO_DRIVES_ARGUMENTS -Verb RunAs -WindowStyle Hidden -Wait"
+    environment = os.environ | {"ALCEDO_DRIVES_PROGRAM": str(PROGRAM), "ALCEDO_DRIVES_ARGUMENTS": subprocess.list2cmdline([str(work), str(report)])}
+    subprocess.run(["pwsh", "-NoProfile", "-Command", command], env=environment, check=True)
     result = report.read_text(encoding="utf-8")
     print(result)
 finally:
