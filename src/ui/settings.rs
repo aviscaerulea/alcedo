@@ -629,6 +629,7 @@ impl Form {
         };
         let mut rules = self.bar.engine().settings().rules;
         self.write_rules(&mut rules);
+        let known = rules.folder_paths.clone();
         let before = Choice::read(&rules, &drive, names);
         let theme = self.dress.borrow().theme();
         let opened = google_form::open(
@@ -641,7 +642,18 @@ impl Form {
                 };
                 let mut rules = form.bar.engine().settings().rules;
                 form.write_rules(&mut rules);
+                let added: Vec<String> = rules
+                    .folder_paths
+                    .iter()
+                    .filter(|path| !known.contains(path))
+                    .cloned()
+                    .collect();
                 choice.write(&mut rules, &drive);
+                for path in added {
+                    if !rules.folder_paths.contains(&path) {
+                        rules.folder_paths.push(path);
+                    }
+                }
                 form.roots.replace(rules.roots.clone());
                 form.exclusions.replace(exclusions(&rules));
                 form.show_exclusions();
