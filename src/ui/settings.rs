@@ -5,7 +5,7 @@ use crate::ui::dress::Dress;
 use crate::ui::roots::Roots;
 use crate::ui::shell::{pick_folder, pick_font};
 use crate::ui::theme::{Theme, font};
-use crate::ui::{google as google_form, startup, wide};
+use crate::ui::{google as google_form, startup, wide, window_text};
 use alcedo::engine::{Exclusion, Status};
 use alcedo::google::{self, Choice};
 use alcedo::scope::Rules;
@@ -378,12 +378,7 @@ impl Form {
 
     /// 部品の文字列の取得。
     fn text(&self, id: i32) -> String {
-        let mut buffer = [0u16; 1024];
-        // SAFETY: バッファの長さはスライスが持つ。
-        let length = unsafe { GetWindowTextW(self.control(id), &mut buffer) };
-        String::from_utf16_lossy(&buffer[..length as usize])
-            .trim()
-            .to_owned()
+        window_text(self.control(id)).trim().to_owned()
     }
 
     /// 一覧の差し替え。

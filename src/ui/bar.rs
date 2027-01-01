@@ -6,7 +6,7 @@ use crate::ui::menu::{self, Action};
 use crate::ui::shell::{self, IconKey, SystemMenu};
 use crate::ui::theme::{Theme, available, buffered, dashes, draw, fill, font, text_width};
 use crate::ui::tray::{self, Tray};
-use crate::ui::{Target, settings, take, wide};
+use crate::ui::{Target, settings, take, wide, window_text};
 use alcedo::engine::{Change, Engine, Exclusion, Found};
 use alcedo::notices::{self, Notices};
 use alcedo::release;
@@ -1657,14 +1657,6 @@ fn renamed(path: &str, name: &str) -> std::result::Result<String, &'static str> 
     }
     let parent = path.rsplit_once('\\').map_or("", |(parent, _)| parent);
     Ok(format!("{parent}\\{name}"))
-}
-
-/// 部品の文字列。
-fn window_text(window: HWND) -> String {
-    let mut buffer = [0u16; 512];
-    // SAFETY: バッファの長さはスライスが持つ。
-    let length = unsafe { GetWindowTextW(window, &mut buffer) };
-    String::from_utf16_lossy(&buffer[..length as usize])
 }
 
 /// 部品の、描き直しを伴わない配置。

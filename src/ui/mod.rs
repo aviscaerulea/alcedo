@@ -14,7 +14,7 @@ pub mod theme;
 pub mod tray;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextLengthW, GetWindowTextW, PostMessageW};
 
 /// スレッドをまたいで渡せる、メッセージの送り先。
 #[derive(Clone, Copy)]
@@ -66,6 +66,16 @@ impl Target {
 pub unsafe fn take<T>(lparam: LPARAM) -> T {
     // SAFETY: 呼び出し元が、型と、1 回だけ渡すことを保証する。
     unsafe { *Box::from_raw(lparam.0 as *mut T) }
+}
+
+/// ウィンドウか部品の文字列の全体。
+pub fn window_text(window: HWND) -> String {
+    // SAFETY: バッファの長さはスライスが持つ。
+    unsafe {
+        let mut buffer = vec![0u16; GetWindowTextLengthW(window) as usize + 1];
+        let length = GetWindowTextW(window, &mut buffer) as usize;
+        String::from_utf16_lossy(&buffer[..length])
+    }
 }
 
 /// 終端を付けた UTF-16 の文字列。
