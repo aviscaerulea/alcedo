@@ -248,9 +248,9 @@ impl Index {
 
 /// 1 つの名前の中で最も良い、1 語の一致の良さ。
 fn best_grade(name: &str, term: &str) -> Option<u8> {
-    name.match_indices(term)
-        .map(|(at, _)| grade(name.as_bytes(), at, term.len()))
-        .max()
+    let finder = Finder::new(term);
+    let first = finder.find(name.as_bytes())?;
+    Some(best_found(name.as_bytes(), first, &finder))
 }
 
 /// 見つかった項目。
@@ -542,6 +542,11 @@ mod tests {
             ["D:\\営業\\見積\\一覧.xlsx"]
         );
         assert_eq!(found(&index, "みつもり ｐｄｆ"), ["D:\\2026_ミツモリ.PDF"]);
+    }
+
+    #[test]
+    fn fnd_3_finds_an_overlapping_word_start() {
+        assert_eq!(Query::new("a-a").grade("ba-a-a"), Some(GRADE_WORD));
     }
 
     #[test]
