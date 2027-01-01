@@ -428,6 +428,7 @@ impl Form {
             let dress = Dress::new(self.window, theme);
             self.dress.replace(dress);
             self.list.dress(theme);
+            google_form::dress(theme);
         }
     }
 

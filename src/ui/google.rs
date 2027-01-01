@@ -43,7 +43,7 @@ struct Form {
     owner: HWND,
     controls: Vec<(HWND, RECT)>,
     font: Cell<HFONT>,
-    dress: Dress,
+    dress: RefCell<Dress>,
     choice: RefCell<Choice>,
     done: Cell<Option<Done>>,
 }
@@ -59,6 +59,14 @@ pub fn open(owner: HWND, theme: Theme, choice: Choice, done: Done) -> Result<()>
         let _ = ShowWindow(form.window, SW_SHOWNORMAL);
     }
     Ok(())
+}
+
+/// 開いている画面の配色の変更。
+pub fn dress(theme: Theme) {
+    if let Some(form) = current() {
+        let dress = Dress::new(form.window, theme);
+        form.dress.replace(dress);
+    }
 }
 
 /// キー操作（Tab での移動など）の処理。処理したとき `true` を返す。
@@ -173,7 +181,7 @@ impl Form {
                 owner,
                 controls,
                 font: Cell::default(),
-                dress: Dress::new(window, theme),
+                dress: RefCell::new(Dress::new(window, theme)),
                 choice: RefCell::new(choice),
                 done: Cell::new(Some(done)),
             });
@@ -311,7 +319,8 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if let Some(form) = current().filter(|form| form.window == window) {
-        if let Some(result) = form.dress.handle(window, message, wparam, lparam) {
+        let colored = form.dress.borrow().handle(window, message, wparam, lparam);
+        if let Some(result) = colored {
             return result;
         }
         match message {
