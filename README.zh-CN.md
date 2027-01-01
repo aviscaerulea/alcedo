@@ -163,6 +163,7 @@ alcedo-cli --skill > "$HOME\.claude\skills\alcedo\SKILL.md"
 设置保存在 `%LOCALAPPDATA%\rapiq\settings.toml` 中。
 用于反映变更的 CPU 上限可通过此文件中的 `idle_cpu_limit` 更改（单位为 %，默认为 1）。
 请先从通知区域图标的菜单中退出 alcedo，再编辑此文件。
+如果该文件尚不存在，请不要手动创建，先打开设置窗口并保存一次，即会自动生成。
 
 默认的搜索位置是 `C:\`、`D:\` 和 Google 云端硬盘的“我的云端硬盘”。
 如果还要搜索共享云端硬盘，请在设置窗口的“Google ドライブ”（Google 云端硬盘）中选择。
