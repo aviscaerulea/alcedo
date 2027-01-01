@@ -111,7 +111,7 @@ fn read(volume: &Volume, since: Position) -> io::Result<Reading> {
                 journal: since.journal,
                 next,
             },
-            volume.current(touched),
+            volume.current(touched)?,
         ));
     }
     let after = SystemTime::now() - UNWRITTEN_PERIOD;
@@ -126,7 +126,7 @@ fn read(volume: &Volume, since: Position) -> io::Result<Reading> {
             next,
         },
         harvest,
-        volume.current(touched),
+        volume.current(touched)?,
     ))
 }
 
@@ -259,36 +259,41 @@ impl Volume {
     }
 
     /// 今のレコード 1 件の読み取り。
-    fn record(&self, number: u32) -> Option<Record> {
+    fn record(&self, number: u32) -> io::Result<Option<Record>> {
         let input = NTFS_FILE_RECORD_INPUT_BUFFER {
             FileReferenceNumber: number as i64,
         };
         let head = std::mem::offset_of!(NTFS_FILE_RECORD_OUTPUT_BUFFER, FileRecordBuffer);
         let mut output = vec![0u8; head + self.record_size];
-        control(&self.file, FSCTL_GET_NTFS_FILE_RECORD, &input, &mut output).ok()?;
-        let found = u64::from_le_bytes(output[..8].try_into().ok()?) as u32;
-        if found != number {
+        match control(&self.file, FSCTL_GET_NTFS_FILE_RECORD, &input, &mut output) {
+            Err(e) if is_error(&e, ERROR_INVALID_PARAMETER.0) => return Ok(None),
+            other => other?,
+        };
+        let found = u64::from_le_bytes(output[..8].try_into().unwrap()) as u32;
+        Ok(if found != number {
             None
         } else {
             mft::parse_restored(&output[head..])
-        }
+        })
     }
 
     /// 続きのレコードの名前と `$DATA` も含めた、レコード 1 件の読み取り。
-    fn whole_record(&self, number: u32) -> Option<Record> {
-        let mut record = self.record(number).filter(|r| r.base.is_none())?;
+    fn whole_record(&self, number: u32) -> io::Result<Option<Record>> {
+        let Some(mut record) = self.record(number)?.filter(|r| r.base.is_none()) else {
+            return Ok(None);
+        };
         let list = match record.list.take() {
-            None => return Some(record),
+            None => return Ok(Some(record)),
             Some(AttributeList::Here(bytes)) => bytes,
-            Some(AttributeList::Elsewhere(runs, length)) => self.read_runs(&runs, length).ok()?,
+            Some(AttributeList::Elsewhere(runs, length)) => self.read_runs(&runs, length)?,
         };
         for more in mft::continuation_records(&list, number) {
-            if let Some(more) = self.record(more) {
+            if let Some(more) = self.record(more)? {
                 record.names.extend(more.names);
                 record.data.extend(more.data);
             }
         }
-        Some(record)
+        Ok(Some(record))
     }
 
     /// クラスタに置かれた値の読み取り。
@@ -308,7 +313,7 @@ impl Volume {
     /// すべてのレコードの読み取り。
     fn harvest(&self) -> io::Result<Harvest> {
         let mft = self
-            .whole_record(0)
+            .whole_record(0)?
             .ok_or_else(|| io::Error::other("MFT の場所を読めない"))?;
         let mut harvest = Harvest {
             folder: vec![false; self.record_count as usize],
@@ -416,14 +421,16 @@ impl Volume {
     }
 
     /// 変更のあったレコードの、今の内容の読み取り。
-    fn current(&self, touched: Touched) -> Vec<Current> {
+    fn current(&self, touched: Touched) -> io::Result<Vec<Current>> {
         touched
             .into_iter()
             .filter(|(record, _)| *record >= FIRST_USER_RECORD && *record != ROOT_RECORD)
-            .map(|(record, created)| Current {
-                record,
-                created,
-                content: self.whole_record(record),
+            .map(|(record, created)| {
+                Ok(Current {
+                    record,
+                    created,
+                    content: self.whole_record(record)?,
+                })
             })
             .collect()
     }
