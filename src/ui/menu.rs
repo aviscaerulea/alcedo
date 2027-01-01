@@ -59,7 +59,7 @@ pub fn choose(
     } else {
         &FILE_ACTIONS[..]
     };
-    // SAFETY: 作ったメニューはここで破棄し（サブメニューも同時に消える）、文字列は呼び出しの間有効である。
+    // SAFETY: 作ったメニューはここで破棄し、`system` のメニューは破棄の前に切り離す。文字列は呼び出しの間有効である。
     let chosen = unsafe {
         let menu = CreatePopupMenu().ok()?;
         let add = |id: u32, text: &str| {
@@ -88,6 +88,8 @@ pub fn choose(
             w!("Windows のメニュー(&W)"),
         );
         let chosen = TrackPopupMenu(menu, TPM_RETURNCMD, at.x, at.y, None, window, None).0 as u32;
+        let last = GetMenuItemCount(Some(menu)) - 1;
+        let _ = RemoveMenu(menu, last as u32, MF_BYPOSITION);
         let _ = DestroyMenu(menu);
         chosen
     };

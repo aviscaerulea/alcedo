@@ -306,7 +306,7 @@ impl SystemMenu {
     pub fn new(owner: HWND, found: &Found) -> Result<Self> {
         Ok(SystemMenu {
             owner,
-            // SAFETY: 作ったメニューは、組み込んだ先のメニューと一緒に破棄される。
+            // SAFETY: 作ったメニューは `Drop` で破棄する。
             menu: unsafe { CreatePopupMenu() }?,
             target: match found {
                 Found::App(app) => format!(r"shell:AppsFolder\{}", app.id),
@@ -461,6 +461,13 @@ pub fn pick_font(owner: HWND, now: &Font, sizes: RangeInclusive<u32>) -> Option<
         let end = chosen.lfFaceName.iter().position(|&unit| unit == 0);
         let face = String::from_utf16_lossy(&chosen.lfFaceName[..end.unwrap_or(32)]);
         Some(Font { face, size })
+    }
+}
+
+impl Drop for SystemMenu {
+    fn drop(&mut self) {
+        // SAFETY: 自分で作ったメニューを、ここで 1 回だけ破棄する。
+        let _ = unsafe { DestroyMenu(self.menu) };
     }
 }
 
