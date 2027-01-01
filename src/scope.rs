@@ -81,7 +81,7 @@ pub fn idle_roots(rules: &Rules) -> Vec<Option<Idle>> {
 }
 
 /// パスの、正規化した階層ごとの名前。
-fn parts(path: &str) -> impl Iterator<Item = String> {
+pub(crate) fn parts(path: &str) -> impl Iterator<Item = String> {
     path.split(['\\', '/'])
         .filter(|part| !part.is_empty())
         .map(|part| normalize(part).into_owned())

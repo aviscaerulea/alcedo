@@ -1,7 +1,6 @@
 //! Google ドライブの識別と、検索の対象にする共有ドライブの選択。
 
-use crate::normalize::normalize;
-use crate::scope::Rules;
+use crate::scope::{Rules, parts};
 use std::env;
 use std::fs;
 use std::io;
@@ -158,12 +157,14 @@ impl Choice {
 
 /// 同じ場所を指すパスかの判定。
 fn is_same(a: &str, b: &str) -> bool {
-    normalize(a.trim_end_matches('\\')) == normalize(b.trim_end_matches('\\'))
+    parts(a).eq(parts(b))
 }
 
 /// `path` が `folder` の直下を指すときの、その名前。
 fn child<'p>(path: &'p str, folder: &str) -> Option<&'p str> {
-    let (parent, name) = path.trim_end_matches('\\').rsplit_once('\\')?;
+    let (parent, name) = path
+        .trim_end_matches(['\\', '/'])
+        .rsplit_once(['\\', '/'])?;
     is_same(parent, folder).then_some(name)
 }
 
@@ -221,6 +222,14 @@ mod tests {
                 &[("営業", false), ("開発", false), ("退会済み", true)]
             )
         );
+        assert_eq!(
+            read(rules(&["h:/マイドライブ", "H:/共有ドライブ/開発/"], &[])),
+            choice(true, false, &[("営業", false), ("開発", true)])
+        );
+        assert_eq!(
+            read(rules(&["H:/共有ドライブ"], &["H:/共有ドライブ/開発"])),
+            choice(false, true, &[("営業", true), ("開発", false)])
+        );
     }
 
     #[test]
@@ -247,6 +256,25 @@ mod tests {
             rules.folder_paths,
             ["C:\\Windows", "H:\\共有ドライブ\\開発\\古い"]
         );
+    }
+
+    #[test]
+    fn ggl_2_replaces_paths_written_with_slashes() {
+        let mut rules = rules(
+            &[
+                "C:/",
+                "H:/マイドライブ",
+                "H:/共有ドライブ/開発",
+                "H:/共有ドライブ/開発/設計",
+            ],
+            &["H:/共有ドライブ/営業", "H:/共有ドライブ/開発/古い"],
+        );
+        choice(false, false, &[("営業", true), ("開発", false)]).write(&mut rules, "H:");
+        assert_eq!(
+            rules.roots,
+            ["C:/", "H:/共有ドライブ/開発/設計", "H:\\共有ドライブ\\営業"]
+        );
+        assert_eq!(rules.folder_paths, ["H:/共有ドライブ/開発/古い"]);
     }
 
     #[test]
