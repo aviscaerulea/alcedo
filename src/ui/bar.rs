@@ -114,7 +114,7 @@ pub struct Bar {
     shown_number: Cell<u64>,
     waits: Cell<bool>,
     open_when_ready: Cell<bool>,
-    pressed: RefCell<Option<Found>>,
+    pressed: RefCell<Option<(Found, RECT)>>,
     results: RefCell<Vec<Found>>,
     note: RefCell<Option<String>>,
     marks: RefCell<Vec<Mark>>,
@@ -488,7 +488,10 @@ impl Bar {
         self.engine.forget_undo();
         self.undoable.replace(None);
         self.open_when_ready.set(false);
-        self.pressed.replace(None);
+        if self.pressed.take().is_some() {
+            // SAFETY: ポインタを渡さない。
+            let _ = unsafe { ReleaseCapture() };
+        }
         self.note.replace(None);
         // SAFETY: 自分の子ウィンドウと、定数の文字列だけを渡す。
         let _ = unsafe { SetWindowTextW(self.edit, w!("")) };
@@ -1991,7 +1994,16 @@ unsafe extern "system" fn list_proc(
     match message {
         WM_LBUTTONDOWN => {
             bar.close_help();
-            let pressed = bar.select_at(lparam).then(|| bar.selected()).flatten();
+            let found = bar.select_at(lparam).then(|| bar.selected()).flatten();
+            let pressed = found.map(|found| {
+                let mut area = RECT::default();
+                // SAFETY: 自分の部品だけを渡し、受け取り先は呼び出しの間有効である。
+                unsafe {
+                    SetCapture(window);
+                    let _ = GetClientRect(window, &mut area);
+                }
+                (found, area)
+            });
             bar.pressed.replace(pressed);
             LRESULT(0)
         }
@@ -2007,9 +2019,20 @@ unsafe extern "system" fn list_proc(
         }
         // 離すまでの間に一覧が変わっても、押したときの結果を開く。
         WM_LBUTTONUP => {
-            if let Some(found) = bar.pressed.take() {
-                bar.open(found);
+            if let Some((found, area)) = bar.pressed.take() {
+                // SAFETY: ポインタは呼び出しの間有効な矩形だけを渡す。
+                let is_inside = unsafe {
+                    let _ = ReleaseCapture();
+                    PtInRect(&area, point(lparam)).as_bool()
+                };
+                if is_inside {
+                    bar.open(found);
+                }
             }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            bar.pressed.replace(None);
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => LRESULT(0),

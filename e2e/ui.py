@@ -790,6 +790,15 @@ def scene_open():
     assert until((FILES / "alcedomark-a.vbs.opened").exists), "BAR-4: 押した後に結果が変わると、押したものと別のものを開く"
     assert until(lambda: not app.visible())
     app.show()
+    (FILES / "alcedomark-a.vbs.opened").unlink()
+    app.finds("alcedomark-a", ["alcedomark-a.vbs"])
+    row, above = height // 2 << 16 | 20, 0xFFFB0014
+    for message, at in [(WM_LBUTTONDOWN, row), (WM_LBUTTONUP, above), (WM_LBUTTONUP, row)]:
+        user.PostMessageW(app.list, message, 0, at)
+    assert not until((FILES / "alcedomark-a.vbs.opened").exists, 1) and app.visible(), "BAR-4: 一覧の外で離すと開く"
+    app.key(VK_ESCAPE)
+    assert until(lambda: not app.visible())
+    app.show()
     app.type("メモ帳")
     if until(lambda: "メモ帳" in list_items(app.list), 3):
         assert list_items(app.list)[0] == "メモ帳", "FND-3: アプリが上に並ばない"
