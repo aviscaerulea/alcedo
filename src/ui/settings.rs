@@ -127,7 +127,7 @@ pub fn open(bar: &'static Bar) {
         // SAFETY: 自分のウィンドウだけを渡す。
         unsafe {
             let _ = ShowWindow(form.window, SW_SHOWNORMAL);
-            let _ = SetForegroundWindow(form.window);
+            let _ = SetForegroundWindow(GetLastActivePopup(form.window));
         }
     }
 }
