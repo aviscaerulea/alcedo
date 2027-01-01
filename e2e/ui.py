@@ -922,7 +922,18 @@ def scene_settings():
         assert until(counted), f"EXC-6: 「/」で区切ったフォルダーが当たらない：{path}: {form.text(COUNT)}"
     form.write(TEXT, "")
     listed = list_items(form.part(EXCLUSIONS))
-    for kind, text, said in [(2, ".", ""), (0, "foo*", "使えません"), (2, "tar.gz", "「ファイル名」")]:
+    refused = [
+        (2, ".", ""),
+        (0, "foo*", "使えません"),
+        (2, "tar.gz", "「ファイル名」"),
+        (0, "build/out", "使えません"),
+        (0, "log/", "使えません"),
+        (3, "foo/*.txt", "使えません"),
+        (2, "a/b", "使えません"),
+        (1, f"{TOP}\\*", "使えません"),
+        (1, "C:/work/*", "使えません"),
+    ]
+    for kind, text, said in refused:
         form.choose_kind(kind)
         form.write(TEXT, text)
         form.click(EXCLUSION_ADD)

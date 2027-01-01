@@ -538,14 +538,17 @@ impl Form {
     fn add_exclusion(&self) {
         let Some(typed) = self.typed() else { return };
         let problem = match &typed {
-            Exclusion::Name(name) if name.contains('\\') => {
-                Some("フォルダー名に「\\」は使えません。")
+            Exclusion::Name(name) if name.contains(['\\', '/']) => {
+                Some("フォルダー名に「\\」と「/」は使えません。")
             }
-            Exclusion::File(pattern) if pattern.contains('\\') => {
-                Some("ファイル名に「\\」は使えません。")
+            Exclusion::File(pattern) if pattern.contains(['\\', '/']) => {
+                Some("ファイル名に「\\」と「/」は使えません。")
             }
             Exclusion::Name(name) if name.contains('*') => {
                 Some("フォルダー名に「*」は使えません。")
+            }
+            Exclusion::Extension(extension) if extension.contains('/') => {
+                Some("拡張子に「/」は使えません。")
             }
             Exclusion::Extension(extension) if extension.contains(['.', '*', '\\']) => {
                 Some("「*.tar.gz」は種類「ファイル名」で指定します。")
@@ -553,6 +556,7 @@ impl Form {
             Exclusion::Path(path) if !is_full_path(path) => {
                 Some("パスは「C:\\Users」のように、ドライブから書いてください。")
             }
+            Exclusion::Path(path) if path.contains('*') => Some("パスに「*」は使えません。"),
             _ => None,
         };
         if let Some(problem) = problem {
