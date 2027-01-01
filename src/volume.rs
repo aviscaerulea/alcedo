@@ -34,6 +34,33 @@ struct Volume {
     record_count: u64,
 }
 
+/// 断片の切れ目をまたぐレコードの切り出し。
+struct Splitter {
+    size: usize,
+    rest: Vec<u8>,
+    number: u64,
+}
+
+impl Splitter {
+    /// 続きのバイト列の取り込みと、そろったレコードの受け渡し。
+    fn take(&mut self, bytes: &mut [u8], mut each: impl FnMut(u64, &mut [u8])) {
+        let missing = (self.size - self.rest.len()) % self.size;
+        let (head, body) = bytes.split_at_mut(missing.min(bytes.len()));
+        self.rest.extend_from_slice(head);
+        if self.rest.len() == self.size {
+            each(self.number, &mut self.rest);
+            self.number += 1;
+            self.rest.clear();
+        }
+        let mut chunks = body.chunks_exact_mut(self.size);
+        for chunk in &mut chunks {
+            each(self.number, chunk);
+            self.number += 1;
+        }
+        self.rest.extend_from_slice(chunks.into_remainder());
+    }
+}
+
 /// 変更履歴から集めた、変更のあったレコードの番号と、その間に作られたかどうか。
 type Touched = HashMap<u32, bool>;
 
@@ -289,11 +316,15 @@ impl Volume {
             ..Harvest::default()
         };
         let mut buffer = vec![0u8; SCAN_BYTES];
-        let mut number = 0u64;
+        let mut splitter = Splitter {
+            size: self.record_size,
+            rest: Vec::new(),
+            number: 0,
+        };
         for run in &mft.data {
             let bytes = run.count * self.cluster;
             let mut done = 0;
-            while done < bytes && number < self.record_count {
+            while done < bytes && splitter.number < self.record_count {
                 let size = (bytes - done).min(SCAN_BYTES as u64) as usize;
                 if let Some(cluster) = run.cluster {
                     read_exact_at(
@@ -301,22 +332,21 @@ impl Volume {
                         &mut buffer[..size],
                         cluster * self.cluster + done,
                     )?;
-                    for chunk in buffer[..size].chunks_exact_mut(self.record_size) {
-                        if number < self.record_count
-                            && let Some(record) = mft::parse(chunk)
-                            && record.base.is_none_or(|b| (b as u64) < self.record_count)
-                        {
-                            harvest.add(number as u32, record);
-                        }
-                        number += 1;
-                    }
                 } else {
-                    number += (size / self.record_size) as u64;
+                    buffer[..size].fill(0);
                 }
+                splitter.take(&mut buffer[..size], |number, chunk| {
+                    if number < self.record_count
+                        && let Some(record) = mft::parse(chunk)
+                        && record.base.is_none_or(|b| (b as u64) < self.record_count)
+                    {
+                        harvest.add(number as u32, record);
+                    }
+                });
                 done += size as u64;
             }
         }
-        if number < self.record_count {
+        if splitter.number < self.record_count {
             return Err(io::Error::other("MFT を最後まで読めない"));
         }
         Ok(harvest)
@@ -503,4 +533,29 @@ fn read_exact_at(file: &File, mut bytes: &mut [u8], mut at: u64) -> io::Result<(
 /// Windows のエラー番号の判定。
 pub(crate) fn is_error(error: &io::Error, code: u32) -> bool {
     error.raw_os_error() == Some(code as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idx_1_records_across_fragments_keep_their_numbers() {
+        let mut splitter = Splitter {
+            size: 4,
+            rest: Vec::new(),
+            number: 0,
+        };
+        let mut records = Vec::new();
+        let mut bytes: Vec<u8> = (0..16).collect();
+        for part in [0..6, 6..8, 8..16] {
+            splitter.take(&mut bytes[part], |number, record| {
+                records.push((number, record.to_vec()));
+            });
+        }
+        let expected: Vec<(u64, Vec<u8>)> = (0..4u8)
+            .map(|n| (n.into(), (n * 4..n * 4 + 4).collect()))
+            .collect();
+        assert_eq!(records, expected);
+    }
 }
