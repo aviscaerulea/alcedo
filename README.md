@@ -1,6 +1,7 @@
 # alcedo
 [![日本語](https://img.shields.io/badge/lang-日本語-red)](README.md)
 [![English](https://img.shields.io/badge/lang-English-blue)](README.en.md)
+[![简体中文](https://img.shields.io/badge/lang-简体中文-green)](README.zh-CN.md)
 [![Release](https://img.shields.io/github/v/release/aviscaerulea/alcedo)](https://github.com/aviscaerulea/alcedo/releases/latest)
 [![License](https://img.shields.io/github/license/aviscaerulea/alcedo)](LICENSE)
 [![Build](https://github.com/aviscaerulea/alcedo/actions/workflows/release.yml/badge.svg)](https://github.com/aviscaerulea/alcedo/actions/workflows/release.yml)
