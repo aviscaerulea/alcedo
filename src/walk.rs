@@ -34,6 +34,7 @@ impl Stale {
     ///
     /// 前回の索引に `path` がなくても見つかるように、途中のフォルダーの直下も読み直す。
     pub fn tree(&mut self, path: &str) {
+        let path = path.replace('/', "\\");
         let path = path.trim_end_matches('\\');
         for (at, _) in path.match_indices('\\') {
             self.folder(&path[..at]);
@@ -377,6 +378,17 @@ mod tests {
         assert_eq!(tree, sorted(&[&kept, &new, &quiet, &inner]));
         let rest = ["X:\\静か\\unseen.txt"];
         assert_eq!(all, sorted(&[&kept, &new, &quiet, &inner, &rest]));
+    }
+
+    #[test]
+    fn idx_10_a_place_with_slashes_is_read_again() {
+        let stale = |path| {
+            let mut stale = Stale::default();
+            stale.tree(path);
+            (stale.trees, stale.folders)
+        };
+        assert_eq!(stale("G:/資料/"), stale("G:\\資料"));
+        assert_eq!(stale("G:/"), stale("G:\\"));
     }
 
     #[test]
