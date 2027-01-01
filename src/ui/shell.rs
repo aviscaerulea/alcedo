@@ -10,7 +10,9 @@ use std::io;
 use std::ops::RangeInclusive;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, MAX_PATH, POINT, WPARAM};
+use windows::Win32::Foundation::{
+    GlobalFree, HANDLE, HWND, LPARAM, LRESULT, MAX_PATH, POINT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     DEFAULT_CHARSET, FW_NORMAL, GetDC, GetDeviceCaps, LOGFONTW, LOGPIXELSY, ReleaseDC,
 };
@@ -220,7 +222,10 @@ pub fn copy(owner: HWND, text: &str) -> Result<()> {
             let place = GlobalLock(memory).cast::<u16>();
             place.copy_from_nonoverlapping(units.as_ptr(), units.len());
             let _ = GlobalUnlock(memory);
-            SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(memory.0)))?;
+            if let Err(error) = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(memory.0))) {
+                let _ = GlobalFree(Some(memory));
+                return Err(error);
+            }
             Ok(())
         })();
         CloseClipboard()?;
