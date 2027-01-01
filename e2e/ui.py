@@ -1110,7 +1110,7 @@ def scene_hotkey():
     """SET-3、INS-3：ほかのアプリが使っているキー"""
     configure()
     assert user.RegisterHotKey(None, 1, 7, KEY), C.get_last_error()
-    app = App()
+    app = App().ready()
     assert until(lambda: "別のキーを選んでください" in TRAY.notice), "SET-3: 通知が出ない"
     form = app.form()
     TRAY.notice = ""
@@ -1118,9 +1118,12 @@ def scene_hotkey():
     user.SendMessageW(form.part(HOTKEY), WM_KILLFOCUS, 0, None)
     assert TRAY.notice == "", "SET-3: 欄を離れただけで通知した"
     user.UnregisterHotKey(None, 1)
+    for index in DATA.glob("index-*.bin"):
+        index.unlink()
     app = App("--quit")
     assert app.exited(), "--quit が終わらない"
     assert not user.FindWindowExW(None, None, "alcedo-bar", NAME), "INS-3: --quit で終了しない"
+    assert list(DATA.glob("index-*.bin")), "INS-3: 終了のときに索引を保存しない"
 
 
 def isolate(own_clipboard):
