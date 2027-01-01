@@ -267,16 +267,17 @@ class App:
         """入力欄でのキー入力"""
         user.PostMessageW(self.edit, message, key, 0)
 
-    def control(self, key, char=None):
-        """Ctrl を押しながらのキー入力"""
+    def control(self, key, char=None, held=False):
+        """Ctrl を押しながらのキー入力。`held` のとき、押し続けて繰り返した分も送る"""
         ours, theirs = kernel.GetCurrentThreadId(), user.GetWindowThreadProcessId(W.HWND(self.bar), None)
         assert user.AttachThreadInput(ours, theirs, True), C.get_last_error()
         state = (C.c_ubyte * 256)()
         state[VK_CONTROL] = 0x80
         user.SetKeyboardState(state)
-        user.SendMessageW(self.edit, WM_KEYDOWN, key, None)
-        if char:
-            user.SendMessageW(self.edit, WM_CHAR, char, None)
+        for lparam in [0, 1 << 30][:1 + held]:
+            user.SendMessageW(self.edit, WM_KEYDOWN, key, lparam)
+            if char:
+                user.SendMessageW(self.edit, WM_CHAR, char, lparam)
         user.SetKeyboardState((C.c_ubyte * 256)())
         user.AttachThreadInput(ours, theirs, False)
 
@@ -842,7 +843,7 @@ def scene_exclude():
     assert saved()["rules"]["folder_names"] == ["log"], "EXC-3: 除外を保存していない"
     shoot(app.bar, "excluded")
     restored = lambda: app.items() == [f"{TOP}\\log\\b.txt"]
-    app.control(ord("Z"), 0x1A)
+    app.control(ord("Z"), 0x1A, held=True)
     assert until(restored), "EXC-4: 取り消せない"
     assert read_text(app.edit) == "b.txt", "EXC-4: 検索の文字まで元に戻った"
     assert saved()["rules"]["folder_names"] == [], "EXC-4: 取り消しを保存していない"

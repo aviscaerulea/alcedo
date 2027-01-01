@@ -1931,7 +1931,9 @@ unsafe extern "system" fn edit_proc(
                 bar.stays.set(false);
             }
             let key = wparam.0 as u16;
-            let handled = is_held_action(message, key, lparam.0) || bar.key(message, key);
+            let keeps_undo = lparam.0 & REPEATED != 0 && key == VK_Z.0 && bar.key_handled.get();
+            let handled =
+                is_held_action(message, key, lparam.0) || keeps_undo || bar.key(message, key);
             bar.key_handled.set(handled);
             if handled {
                 return LRESULT(0);
