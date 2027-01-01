@@ -503,7 +503,7 @@ def scene_bar():
     App()
     assert until(app.visible), "BAR-7: 2 つ目の起動で検索バーが開かない"
     user.SendMessageW(app.bar, WM_ACTIVATE, 1, None)
-    App()
+    assert App().exited(), "BAR-7: 表示中に起動し直したプロセスが終了しない"
     assert not until(lambda: not app.visible(), 1), "BAR-7: 表示中に起動し直すと検索バーが閉じる"
     before = area_of(app.bar)
     user.SetWindowPos(W.HWND(app.bar), None, before.left + 50, before.top + 50, 300, before.bottom - before.top, 0x14)
