@@ -340,12 +340,15 @@ impl Engine {
     pub fn count(&self, exclusion: &Exclusion) -> usize {
         let indexes: Vec<Arc<Index>> = self.lock().drives.iter().map(|d| d.index.clone()).collect();
         let count = |index: &Index| match exclusion {
-            Exclusion::Path(path) => match index.locate(&[path]).first() {
-                Some(&(_, target)) if index.is_folder(target) => {
-                    index.count_removed(|id| id == target, |_| false)
-                }
-                _ => 0,
-            },
+            Exclusion::Path(path) => {
+                let targets: Vec<u32> = index
+                    .locate(&[path])
+                    .into_iter()
+                    .map(|(_, id)| id)
+                    .filter(|&id| index.is_folder(id))
+                    .collect();
+                index.count_removed(|id| targets.contains(&id), |_| false)
+            }
             Exclusion::Name(name) => {
                 let name = normalize(name);
                 index.count_removed(|id| index.normalized_name(id) == name, |_| false)
@@ -1197,6 +1200,38 @@ mod tests {
         engine.exclude(&exclusion).unwrap();
         assert_eq!(counted, before - len());
         assert_eq!(names(&engine, "資料"), ["資料", "b.txt"]);
+    }
+
+    #[test]
+    fn exc_2_exc_6_a_path_counts_every_folder_it_removes() {
+        let (engine, _place) = engine("same-path");
+        let rules = engine.settings().rules;
+        let scope = Scope::new(&rules);
+        let mut b = Builder::new(&scope, "D:", 5);
+        for (record, name) in [(10, "メモ"), (11, "めも")] {
+            b.folder(Item {
+                record,
+                parent: 5,
+                modified: 0,
+                name,
+            });
+        }
+        let mut b = b.files();
+        for (record, parent, name) in [(20, 10, "a.txt"), (21, 11, "b.txt")] {
+            b.file(Item {
+                record,
+                parent,
+                modified: 0,
+                name,
+            });
+        }
+        engine.commit("D:", b.finish(), true, &rules, |_, _| ());
+        let exclusion = Exclusion::Path("D:\\メモ".into());
+        let len = || engine.lock().drives[0].index.len();
+        let (counted, before) = (engine.count(&exclusion), len());
+        engine.exclude(&exclusion).unwrap();
+        assert_eq!(counted, before - len());
+        assert_eq!(counted, 4);
     }
 
     #[test]
