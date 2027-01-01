@@ -918,6 +918,14 @@ def scene_settings():
     counted = lambda: form.text(COUNT).startswith("追加すると ") and not form.text(COUNT).startswith("追加すると 0 件")
     assert until(counted), f"EXC-6: 「/」で区切ったフォルダーが当たらない：{form.text(COUNT)}"
     form.write(TEXT, "")
+    listed = list_items(form.part(EXCLUSIONS))
+    for kind, text, said in [(2, ".", ""), (0, "foo*", "使えません"), (2, "tar.gz", "「ファイル名」")]:
+        form.choose_kind(kind)
+        form.write(TEXT, text)
+        form.click(EXCLUSION_ADD)
+        assert list_items(form.part(EXCLUSIONS)) == listed, f"EXC-6: 当たらない除外を足した：{text}"
+        assert said in form.text(COUNT), f"EXC-6: 断る理由が出ない：{text}: {form.text(COUNT)}"
+    form.write(TEXT, "")
     form.choose_kind(3)
     assert until(lambda: "~$*" in form.text(COUNT)), "EXC-6: 書き方の例が出ない"
     form.write(TEXT, "KEEP.*")

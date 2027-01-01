@@ -508,9 +508,10 @@ impl Form {
                 text.to_owned()
             })),
             KIND_FILE => Some(Exclusion::File(text.to_owned())),
-            _ => Some(Exclusion::Extension(
-                text.trim_start_matches('.').to_owned(),
-            )),
+            _ => {
+                let extension = text.trim_start_matches('.');
+                (!extension.is_empty()).then(|| Exclusion::Extension(extension.to_owned()))
+            }
         }
     }
 
@@ -538,6 +539,12 @@ impl Form {
             }
             Exclusion::File(pattern) if pattern.contains('\\') => {
                 Some("ファイル名に「\\」は使えません。")
+            }
+            Exclusion::Name(name) if name.contains('*') => {
+                Some("フォルダー名に「*」は使えません。")
+            }
+            Exclusion::Extension(extension) if extension.contains(['.', '*', '\\']) => {
+                Some("「*.tar.gz」は種類「ファイル名」で指定します。")
             }
             Exclusion::Path(path) if !is_full_path(path) => {
                 Some("パスは「C:\\Users」のように、ドライブから書いてください。")
