@@ -34,11 +34,13 @@ pub enum Action {
 }
 
 const OPEN: (Action, &str) = (Action::Open, "開く(&O)\tEnter");
+const COPY_NAME: (Action, &str) = (Action::CopyName, "名前をコピー(&N)");
+const APP_ACTIONS: [(Action, &str); 2] = [OPEN, COPY_NAME];
 const FILE_ACTIONS: [(Action, &str); 6] = [
     OPEN,
     (Action::Reveal, "フォルダーで表示(&F)\tCtrl + Enter"),
     (Action::CopyPath, "パスをコピー(&C)\tAlt + C"),
-    (Action::CopyName, "名前をコピー(&N)"),
+    COPY_NAME,
     (Action::Rename, "名前を変更(&M)\tF2"),
     (Action::Delete, "削除(&D)\tAlt + Delete"),
 ];
@@ -55,7 +57,7 @@ pub fn choose(
     system: &SystemMenu,
 ) -> Option<Action> {
     let actions = if is_app {
-        &FILE_ACTIONS[..1]
+        &APP_ACTIONS[..]
     } else {
         &FILE_ACTIONS[..]
     };

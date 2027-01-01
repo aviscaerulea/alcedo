@@ -790,6 +790,15 @@ def scene_open():
     if until(lambda: "メモ帳" in list_items(app.list), 3):
         assert list_items(app.list)[0] == "メモ帳", "FND-3: アプリが上に並ばない"
         shoot(app.bar, "app")
+        app.key(ord("X"), WM_SYSKEYDOWN)
+        popup = lambda: user.FindWindowExW(None, None, "#32768", None)
+        shown = lambda: user.IsWindowVisible(W.HWND(popup()))
+        assert until(shown), "メニューが現れない"
+        second = C.create_unicode_buffer(100)
+        user.GetMenuStringW(W.HMENU(user.SendMessageW(popup(), 0x1E1, 0, None)), 1, second, 100, 0x400)
+        assert second.value.startswith("名前をコピー"), f"ACT-1: アプリのメニューに「名前をコピー」がない：{second.value}"
+        press = lambda: user.PostMessageW(app.bar, WM_KEYDOWN, VK_ESCAPE, 0)
+        assert repeat(press, lambda: not shown()), "メニューが閉じない"
     else:
         raise AssertionError(f"FND-1: アプリが見つからない：{app.items()}")
     (FILES / "alcedomark-a.vbs").unlink()
