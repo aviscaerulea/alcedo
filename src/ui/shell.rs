@@ -98,42 +98,46 @@ fn text(value: PWSTR) -> String {
 
 /// 見つかったものを開く処理。
 pub fn open(found: &Found) -> io::Result<()> {
-    let target = match found {
-        Found::App(app) => format!(r"shell:AppsFolder\{}", app.id),
-        Found::File { path, .. } => path.clone(),
-    };
-    let folder = match found {
-        Found::File {
-            path,
-            folder: false,
-        } => path
-            .rsplit_once('\\')
-            .map(|(parent, _)| format!("{parent}\\")),
-        _ => None,
-    };
-    execute(&target, folder.as_deref())
+    match found {
+        Found::App(app) => open_name(&format!(r"shell:AppsFolder\{}", app.id)),
+        Found::File { path, folder } => {
+            let id = ItemId::parse(path)?;
+            let parent = path
+                .rsplit_once('\\')
+                .filter(|_| !folder)
+                .map(|(parent, _)| wide(&format!("{parent}\\")));
+            execute(SHELLEXECUTEINFOW {
+                fMask: SEE_MASK_IDLIST,
+                lpIDList: id.0.cast(),
+                lpDirectory: parent
+                    .as_ref()
+                    .map_or(PCWSTR::null(), |parent| PCWSTR(parent.as_ptr())),
+                ..Default::default()
+            })
+        }
+    }
 }
 
 /// ウェブページを、既定のブラウザで開く処理。
 pub fn open_page(url: &str) -> io::Result<()> {
-    execute(url, None)
+    open_name(url)
+}
+
+/// 名前で指すものを開く処理。
+fn open_name(name: &str) -> io::Result<()> {
+    let name = wide(name);
+    execute(SHELLEXECUTEINFOW {
+        lpFile: PCWSTR(name.as_ptr()),
+        ..Default::default()
+    })
 }
 
 /// Windows に登録されたアプリでの実行。
-fn execute(target: &str, folder: Option<&str>) -> io::Result<()> {
-    let target = wide(target);
-    let folder = folder.map(wide);
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-        lpFile: PCWSTR(target.as_ptr()),
-        lpDirectory: folder
-            .as_ref()
-            .map_or(PCWSTR::null(), |folder| PCWSTR(folder.as_ptr())),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-    // SAFETY: 構造体と文字列は呼び出しの間有効である。
+fn execute(mut info: SHELLEXECUTEINFOW) -> io::Result<()> {
+    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask |= SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    info.nShow = SW_SHOWNORMAL.0;
+    // SAFETY: 構造体と、構造体が指す先は呼び出しの間有効である。
     unsafe { ShellExecuteExW(&mut info) }.map_err(io::Error::other)
 }
 
