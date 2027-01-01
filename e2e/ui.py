@@ -624,7 +624,7 @@ def scene_query():
 
 
 def scene_help():
-    """HLP-1〜HLP-3：検索条件の書き方のヘルプ"""
+    """HLP-1〜HLP-3：検索条件の書き方のヘルプ、ACT-4：使えない名前の理由の表示"""
     put("ほげ.txt")
     configure(top='close_on_blur = false\ncolor = "dark"')
     app = App().ready()
@@ -665,6 +665,16 @@ def scene_help():
 
     user.PostMessageW(app.bar, WM_ACTIVATE, 1, 0)
     renaming = lambda: user.GetWindowLongW(W.HWND(user.GetDlgItem(app.bar, 102)), -16) & 0x10000000
+    name = user.GetDlgItem(app.bar, 102)
+    height = lambda: area_of(app.bar).bottom - area_of(app.bar).top
+    plain = height()
+    app.key(VK_F2)
+    assert until(renaming)
+    user.SendMessageW(name, WM_SETTEXT, 0, C.create_unicode_buffer("a:b"))
+    user.PostMessageW(name, WM_KEYDOWN, VK_RETURN, 0)
+    assert until(lambda: height() > plain) and renaming(), "ACT-4: 使えない名前の理由が出ない"
+    user.PostMessageW(name, WM_KEYDOWN, VK_ESCAPE, 0)
+    assert until(lambda: not renaming() and height() == plain), "ACT-4: 名前の入力をやめても理由が残る"
     app.key(VK_F2)
     assert until(renaming)
     press(app.bar, icon)

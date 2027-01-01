@@ -117,6 +117,7 @@ pub struct Bar {
     pressed: RefCell<Option<(Found, RECT)>>,
     results: RefCell<Vec<Found>>,
     note: RefCell<Option<String>>,
+    name_problem: Cell<Option<&'static str>>,
     marks: RefCell<Vec<Mark>>,
     shows_marks: Cell<bool>,
     text_left: Cell<i32>,
@@ -247,6 +248,7 @@ impl Bar {
                 pressed: RefCell::default(),
                 results: RefCell::default(),
                 note: RefCell::default(),
+                name_problem: Cell::new(None),
                 marks: RefCell::default(),
                 shows_marks: Cell::new(settings.show_marks),
                 text_left: Cell::new(0),
@@ -712,7 +714,7 @@ impl Bar {
 
     /// 今の結果を収める高さ。
     fn height(&self) -> i32 {
-        let note = if self.note.borrow().is_some() {
+        let note = if self.name_problem.get().is_some() || self.note.borrow().is_some() {
             self.scale(NOTE_HEIGHT)
         } else {
             0
@@ -1103,6 +1105,9 @@ impl Bar {
                     let _ = SetFocus(Some(self.edit));
                 }
             }
+            if self.name_problem.take().is_some() {
+                self.resize();
+            }
             self.search_missed();
         }
     }
@@ -1114,7 +1119,10 @@ impl Bar {
         };
         let to = match renamed(&from, &window_text(self.rename)) {
             Ok(to) => to,
-            Err(problem) => return self.set_note(problem.to_owned()),
+            Err(problem) => {
+                self.name_problem.set(Some(problem));
+                return self.resize();
+            }
         };
         self.end_rename();
         if to == from {
@@ -1467,7 +1475,8 @@ impl Bar {
             }
             self.paint_help_icon(canvas, self.help_place(area.right));
             self.paint_marks(canvas, self.input_place(area.right));
-            if let Some(note) = &*self.note.borrow() {
+            let note = self.note.borrow();
+            if let Some(note) = self.name_problem.get().or(note.as_deref()) {
                 let top = bar.bottom + self.list_height();
                 let place = RECT {
                     left: self.scale(TEXT_LEFT),
