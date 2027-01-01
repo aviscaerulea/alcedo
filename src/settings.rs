@@ -2,7 +2,7 @@
 
 use crate::google::MY_DRIVE;
 use crate::scope::Rules;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::ops::RangeInclusive;
@@ -110,12 +110,18 @@ impl Monitor {
     }
 }
 
+/// 範囲外の値も受け取る、0 以上の整数の読み取り。
+fn whole<'de, D: Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
+    Ok(i64::deserialize(from)?.clamp(0, u32::MAX.into()) as u32)
+}
+
 /// 文字の種類と大きさ。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Font {
     /// フォントの名前。
     pub face: String,
     /// 大きさ（1/10 ポイント）。
+    #[serde(deserialize_with = "whole")]
     pub size: u32,
 }
 
@@ -153,18 +159,23 @@ pub struct Settings {
     /// 変更の検知に使う CPU の平均の上限（PC 全体に対する %）。
     pub idle_cpu_limit: i64,
     /// C: などの固定ドライブの索引を更新する間隔（分）。
+    #[serde(deserialize_with = "whole")]
     pub local_interval: u32,
     /// Google ドライブなど、ほかのドライブの索引を更新する間隔（分）。
+    #[serde(deserialize_with = "whole")]
     pub other_interval: u32,
     /// 検索バーを閉じる操作。
     pub close_after: CloseAfter,
     /// ほかのウィンドウへ移ったときに検索バーを閉じるかどうか。
     pub close_on_blur: bool,
     /// スクロールせずに見せる結果の件数。
+    #[serde(deserialize_with = "whole")]
     pub visible_rows: u32,
     /// 結果の隙間（拡大率 100% での画素数）。
+    #[serde(deserialize_with = "whole")]
     pub row_gap: u32,
     /// 最後に入力してから検索を始めるまでの時間（ミリ秒）。
+    #[serde(deserialize_with = "whole")]
     pub search_delay: u32,
     /// 検索条件の下線に、種類を示す小さな文字を添えるかどうか。
     pub show_marks: bool,
@@ -381,6 +392,19 @@ mod tests {
         assert_eq!(fonts(301, 201), (300, 200));
         fs::remove_dir_all(&folder).unwrap();
         assert_eq!((Font::bar().height(), Font::list().height()), (22, 16));
+    }
+
+    #[test]
+    fn fnt_1_set_16_out_of_range_numbers_are_limited() {
+        let folder = std::env::temp_dir().join(format!("alcedo-numbers-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("settings.toml");
+        let text = "local_interval = -1\nsearch_delay = 5000000000\n[bar_font]\nface = \"Meiryo\"\nsize = -1\n";
+        fs::write(&path, text).unwrap();
+        let settings = Settings::load(&path).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(settings.bar_font.size, *BAR_SIZES.start());
+        assert_eq!((settings.search_delay, settings.local_interval), (1000, 1));
     }
 
     #[test]
