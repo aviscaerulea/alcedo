@@ -1648,6 +1648,10 @@ fn fit(screen: i32, fixed: i32, row: i32, rows: i32) -> (i32, i32) {
 
 /// 名前を変えた後のパス。名前に使えない文字列の場合は、その理由を返す。
 fn renamed(path: &str, name: &str) -> std::result::Result<String, &'static str> {
+    let (parent, current) = path.rsplit_once('\\').unwrap_or(("", path));
+    if name == current {
+        return Ok(path.to_owned());
+    }
     let name = name.trim_start().trim_end_matches([' ', '.']);
     if name.is_empty() {
         return Err("名前を入力してください。");
@@ -1655,7 +1659,6 @@ fn renamed(path: &str, name: &str) -> std::result::Result<String, &'static str> 
     if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
         return Err("名前に \\ / : * ? \" < > | は使えません。");
     }
-    let parent = path.rsplit_once('\\').map_or("", |(parent, _)| parent);
     Ok(format!("{parent}\\{name}"))
 }
 
@@ -2096,5 +2099,9 @@ mod tests {
         assert_eq!(renamed(path, " b. ").unwrap(), "C:\\資料\\b");
         assert!(renamed(path, "..\\b.txt").is_err() && renamed(path, "a:b").is_err());
         assert!(renamed(path, " . ").is_err());
+        for name in [" memo.txt", "\u{3000}資料.txt"] {
+            let path = format!("C:\\資料\\{name}");
+            assert_eq!(renamed(&path, name).unwrap(), path);
+        }
     }
 }
