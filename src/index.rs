@@ -104,6 +104,7 @@ impl Index {
     /// パスに当たる項目の番号。
     ///
     /// 渡したパスのうち、索引にあるものだけを、パスと番号の組で返す。
+    /// 正規化すると同じになるものをすべて返す。
     pub fn locate<'p>(&self, paths: &[&'p str]) -> Vec<(&'p str, u32)> {
         let mut wanted: HashMap<String, Vec<&'p str>> = HashMap::new();
         for path in paths {
@@ -128,6 +129,15 @@ impl Index {
                 }
             }
         }
+        found
+    }
+
+    /// パスの位置。大文字と小文字の違いだけを無視する。
+    pub fn locate_exact<'p>(&self, paths: &[&'p str]) -> Vec<(&'p str, u32)> {
+        let mut found = self.locate(paths);
+        found.retain(|&(path, id)| {
+            self.path(id).to_lowercase() == path.trim_end_matches('\\').to_lowercase()
+        });
         found
     }
 

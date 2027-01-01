@@ -298,7 +298,7 @@ impl Engine {
                 .find(|d| starts_with_drive(path, &d.name))
             && !drive.opened.iter().any(|(p, _)| p == path)
         {
-            let place = drive.index.locate(&[path]);
+            let place = drive.index.locate_exact(&[path]);
             drive
                 .opened
                 .extend(place.into_iter().map(|(p, id)| (p.to_owned(), id)));
@@ -828,7 +828,7 @@ impl Drive {
 /// 索引の中での、パスの位置。
 fn places(index: &Index, paths: &[String]) -> Vec<(String, u32)> {
     let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let found = index.locate(&paths).into_iter();
+    let found = index.locate_exact(&paths).into_iter();
     found.map(|(path, id)| (path.to_owned(), id)).collect()
 }
 
@@ -1185,6 +1185,30 @@ mod tests {
             (due(Reflect::Detect), due(Reflect::Interval)),
             (false, true)
         );
+    }
+
+    #[test]
+    fn fnd_3_only_the_opened_kana_variant_comes_first() {
+        let (engine, _place) = engine("kana");
+        let rules = engine.settings().rules;
+        let scope = Scope::new(&rules);
+        let mut b = Builder::new(&scope, "D:", 5).files();
+        for (record, modified, name) in [(20, 1, "メモ.txt"), (21, 9, "めも.txt")] {
+            b.file(Item {
+                record,
+                parent: 5,
+                modified,
+                name,
+            });
+        }
+        engine.commit("D:", b.finish(), true, &rules, |_, _| ());
+        engine
+            .opened(&Found::File {
+                path: "D:\\メモ.txt".into(),
+                folder: false,
+            })
+            .unwrap();
+        assert_eq!(names(&engine, "メモ"), ["メモ.txt", "めも.txt"]);
     }
 
     #[test]

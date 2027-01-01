@@ -155,7 +155,7 @@ pub fn edit(index: &Index, scope: &Scope, drive: &str, change: &Change) -> Optio
         .into_iter()
         .chain(target.map(|(parent, _)| parent))
         .collect();
-    let found = index.locate(&paths);
+    let found = index.locate_exact(&paths);
     let find = |path: &str| found.iter().find(|(p, _)| *p == path).map(|&(_, id)| id);
     let id = find(change.from()).filter(|&id| id != 0)?;
     let record = index.records[id as usize];
@@ -465,6 +465,23 @@ mod tests {
             ["C:\\Parent", "C:\\Parent\\子", "C:\\Parent\\子\\a.txt"]
         );
         assert_eq!(edited(Change::Removed("C:\\none.txt".into())), None);
+    }
+
+    #[test]
+    fn act_6_kana_variants_are_different_files() {
+        let scope = scope(&[]);
+        let mut bytes = Vec::new();
+        for n in [node(50, ROOT, "メモ.txt"), node(51, ROOT, "めも.txt")] {
+            write_file(&mut bytes, n.item()).unwrap();
+        }
+        write_end(&mut bytes).unwrap();
+        let index = read_full(&mut bytes.as_slice(), &scope, "C:", ROOT).unwrap();
+        for (removed, left) in [("メモ.txt", "めも.txt"), ("めも.txt", "メモ.txt")] {
+            let change = Change::Removed(format!("C:\\{removed}"));
+            let once = edit(&index, &scope, "C:", &change).unwrap();
+            assert_eq!(paths(&once), [format!("C:\\{left}")]);
+            assert_eq!(edit(&once, &scope, "C:", &change), None);
+        }
     }
 
     #[test]
