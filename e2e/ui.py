@@ -898,6 +898,21 @@ def scene_settings():
     assert until(lambda: "フォルダー名：log" in list_items(form.part(EXCLUSIONS))), "EXC-3: 開いている設定画面に出ない"
     app.control(ord("Z"), 0x1A)
     assert until(lambda: list_items(form.part(EXCLUSIONS)) == []), "EXC-4: 開いている設定画面に残る"
+    form.choose_kind(0)
+    form.write(TEXT, "log")
+    form.click(EXCLUSION_ADD)
+    found = lambda: app.items() == [f"{TOP}\\log\\b.txt"]
+    app.reopen()
+    app.type("b.txt")
+    assert until(found), f"検索し直しても出ない：{app.items()}"
+    app.key(ord("X"), WM_SYSKEYDOWN)
+    app.choose("2")
+    assert until(lambda: app.items() == [])
+    app.control(ord("Z"), 0x1A)
+    assert until(found)
+    assert list_items(form.part(EXCLUSIONS)) == ["フォルダー名：log"], "EXC-4: 取り消すと、未保存の除外まで消える"
+    user.SendMessageW(form.part(EXCLUSIONS), LB_SETCURSEL, 0, None)
+    form.click(EXCLUSION_REMOVE)
     form.choose_kind(3)
     assert until(lambda: "~$*" in form.text(COUNT)), "EXC-6: 書き方の例が出ない"
     form.write(TEXT, "KEEP.*")

@@ -107,6 +107,8 @@ struct Form {
     list: Roots,
     roots: RefCell<Vec<String>>,
     exclusions: RefCell<Vec<Exclusion>>,
+    /// 検索バーで足したもののうち、一覧に先からあった除外。
+    kept: RefCell<Option<Exclusion>>,
     hotkey: Cell<Hotkey>,
     bar_font: RefCell<Font>,
     list_font: RefCell<Font>,
@@ -141,9 +143,11 @@ pub fn refresh() {
 
 /// 検索バーで足した除外の、開いている設定画面の一覧への反映。
 pub fn exclusion_added(exclusion: &Exclusion) {
-    if let Some(form) = current()
-        && !form.exclusions.borrow().contains(exclusion)
-    {
+    let Some(form) = current() else { return };
+    if form.exclusions.borrow().contains(exclusion) {
+        form.kept.replace(Some(exclusion.clone()));
+    } else {
+        form.kept.replace(None);
         form.exclusions.borrow_mut().push(exclusion.clone());
         form.show_exclusions();
     }
@@ -152,6 +156,9 @@ pub fn exclusion_added(exclusion: &Exclusion) {
 /// 検索バーで取り消した除外の、開いている設定画面の一覧からの除去。
 pub fn exclusion_removed(exclusion: &Exclusion) {
     if let Some(form) = current() {
+        if form.kept.take().as_ref() == Some(exclusion) {
+            return;
+        }
         form.exclusions.borrow_mut().retain(|e| e != exclusion);
         form.show_exclusions();
     }
@@ -257,6 +264,7 @@ impl Form {
                 google: google::find(),
                 roots: RefCell::new(settings.rules.roots.clone()),
                 exclusions: RefCell::new(exclusions(&settings.rules)),
+                kept: RefCell::default(),
                 hotkey: Cell::new(settings.hotkey),
                 bar_font: RefCell::new(settings.bar_font.clone()),
                 list_font: RefCell::new(settings.list_font.clone()),
