@@ -560,6 +560,9 @@ pub(crate) mod tests {
             let _ = fs::remove_dir_all(&work);
             let files = work.join("files");
             fs::create_dir_all(&files).unwrap();
+            // `subst` は空きの確認と割り当てを分けて行うため、同時に実行すると 2 つが同じ文字を取れる。
+            static ASSIGNING: Mutex<()> = Mutex::new(());
+            let assigning = ASSIGNING.lock().unwrap();
             let drive = ('H'..='Z')
                 .map(|letter| format!("{letter}:"))
                 .find(|drive| {
@@ -571,8 +574,9 @@ pub(crate) mod tests {
                         .unwrap()
                         .status
                         .success()
-                })
-                .unwrap();
+                });
+            drop(assigning);
+            let drive = drive.unwrap();
             let mut settings = Settings::default();
             settings.rules.roots = places.iter().map(|p| format!("{drive}\\{p}")).collect();
             fs::create_dir_all(work.join("data")).unwrap();
