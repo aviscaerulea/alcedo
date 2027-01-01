@@ -231,6 +231,7 @@ impl Engine {
                     by_name.push(Found::App((*app).clone()));
                 }
             } else if let Some(&(at, id)) = places.get(key.as_str())
+                && !drives[at].index.is_hidden(id)
                 && let Some(grade) = drives[at].index.grade(&query, id)
             {
                 shown.insert((at, id));
@@ -1209,6 +1210,30 @@ mod tests {
             })
             .unwrap();
         assert_eq!(names(&engine, "メモ"), ["メモ.txt", "めも.txt"]);
+    }
+
+    #[test]
+    fn fnd_3_an_opened_folder_outside_the_places_is_not_shown() {
+        let (engine, _place) = engine("outside");
+        engine
+            .opened(&Found::File {
+                path: "D:\\log".into(),
+                folder: true,
+            })
+            .unwrap();
+        let mut settings = engine.settings();
+        settings.rules.roots = vec!["D:\\log\\log".into()];
+        engine.apply(settings).unwrap();
+        let found: Vec<String> = engine
+            .search("log", 50)
+            .iter()
+            .filter_map(|found| match found {
+                Found::File { path, .. } => Some(path.clone()),
+                Found::App(_) => None,
+            })
+            .collect();
+        assert!(found.contains(&"D:\\log\\log".to_owned()), "{found:?}");
+        assert!(!found.contains(&"D:\\log".to_owned()), "{found:?}");
     }
 
     #[test]
