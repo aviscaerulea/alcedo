@@ -126,7 +126,7 @@ pub fn search(name: &str, text: &str, limit: u32) -> io::Result<Vec<String>> {
     Ok(reply.lines().map(str::to_owned).collect())
 }
 
-/// 受け付けへの接続。ほかの接続で塞がっているときは、空くまで待つ。
+/// 受け付けへの接続。ほかの接続で塞がっているときは、最長 `LONGEST_WAIT` まで空きを待つ。
 fn open(name: &str) -> io::Result<File> {
     let start = Instant::now();
     loop {

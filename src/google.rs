@@ -28,7 +28,7 @@ pub struct Choice {
 
 /// Google ドライブのドライブ名（例：`G:`）。
 ///
-/// 環境変数 `ALCEDO_GOOGLE_DRIVE` があればその値を、なければボリュームの名前から見つけて返す。
+/// 環境変数 `ALCEDO_GOOGLE_DRIVE` があればその値を（空なら `None`）、なければボリュームの名前から見つけて返す。
 pub fn find() -> Option<String> {
     if let Ok(drive) = env::var("ALCEDO_GOOGLE_DRIVE") {
         return Some(drive).filter(|drive| !drive.is_empty());

@@ -203,7 +203,7 @@ impl<'s> Builder<'s> {
 
     /// フォルダーの追加。
     ///
-    /// 除外に当たるか、親が索引にないフォルダーは入れず、`false` を返す。
+    /// 検索の対象でも対象へ至る途中でもないか、親が索引にないフォルダーは入れず、`false` を返す。
     pub fn folder(&mut self, item: Item<'_>) -> bool {
         let Some(&(parent, state)) = self.folders.get(&item.parent) else {
             return false;
@@ -261,7 +261,7 @@ pub struct FileBuilder<'s>(Builder<'s>);
 impl FileBuilder<'_> {
     /// ファイルの追加。
     ///
-    /// 除外に当たるか、親が索引にないファイルは入れない。
+    /// 検索の対象でないか、親が索引にないファイルは入れない。
     pub fn file(&mut self, item: Item<'_>) {
         let Some(&(parent, state)) = self.0.folders.get(&item.parent) else {
             return;

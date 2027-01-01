@@ -39,7 +39,7 @@ type Touched = HashMap<u32, bool>;
 
 /// 依頼されたドライブの読み取りと、返答の書き込み。
 ///
-/// 前回の位置から読めるときは変更分を、読めないときは全件を返す。
+/// 前回の位置から読めて、変更のあったレコードが `CHANGES_LIMIT` 件以下のときは変更分を、それ以外は全件を返す。
 /// ドライブを読めない場合は、理由を返答に書いて次のドライブへ進む。
 pub fn answer(requests: &[Request], to: &mut impl Write) -> io::Result<()> {
     for request in requests {

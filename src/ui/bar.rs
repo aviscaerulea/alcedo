@@ -847,7 +847,7 @@ impl Bar {
         length * self.fonts.borrow().dpi as i32 / 96
     }
 
-    /// 画面の拡大率の変更。
+    /// 画面の拡大率と設定に合わせた、文字と行の高さの反映。
     fn use_fonts(&self, dpi: u32, settings: &Settings) {
         let Settings {
             bar_font,

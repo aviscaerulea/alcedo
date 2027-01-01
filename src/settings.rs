@@ -1,4 +1,4 @@
-//! 利用者が設定画面で変える項目。
+//! 利用者が変える設定の項目。
 
 use crate::google::MY_DRIVE;
 use crate::scope::Rules;
