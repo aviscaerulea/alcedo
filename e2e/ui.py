@@ -22,6 +22,7 @@ import ctypes as C
 import ctypes.wintypes as W
 import json
 import os
+import queue
 import shutil
 import struct
 import subprocess
@@ -32,6 +33,7 @@ import time
 import tomllib
 import winreg
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -1425,7 +1427,7 @@ def run_scene(letter, name, own_name, folder):
     """1 つの場面の、隔離した実行
 
     `own_name` は alcedo を見分ける名前、`folder` は作業用の空のフォルダーとする。
-    途中で落ちても残らないように、ドライブの割り当てとフォルダーは、呼び出し元の `main` が片付ける。
+    途中で落ちても残らないように、ドライブの割り当てとフォルダーは、呼び出し元の `start_scene` が片付ける。
     """
     global SCENE, KEY, NAME, DATA, FILES, DRIVE, TOP, DESKTOP_HANDLE, DESKTOP, TRAY
     SCENE, NAME = name, own_name
@@ -1452,40 +1454,49 @@ def run_scene(letter, name, own_name, folder):
         App("--quit").exited()
 
 
+def start_scene(name, letters):
+    """1 つの場面の、別のプロセスでの実行と後片付け。終了コードと出力を返す"""
+    letter = letters.get()
+    own_name, work = f"alcedo-test-{name}-{os.getpid()}", tempfile.mkdtemp(prefix="alcedo-e2e-")
+    process = subprocess.Popen([sys.executable, __file__, "--scene", letter, name, own_name, work], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    try:
+        output = process.communicate(timeout=60)[0]
+        return process.returncode, output
+    except subprocess.TimeoutExpired:
+        process.kill()
+        return 1, f"{process.communicate()[0]}60 秒を過ぎても終わらないため、止めた"
+    finally:
+        process.kill()
+        process.wait()
+        clean(f"{letter}:", own_name, work)
+        letters.put(letter)
+
+
 def main():
-    """すべての場面の並行した実行"""
+    """すべての場面の並行した実行。同時に動かす数は、空いているドライブ文字の数までとする"""
     scenes = [name.removeprefix("scene_") for name in globals() if name.startswith("scene_")]
     if unknown := [name for name in sys.argv[1:] if name not in scenes]:
         sys.exit(f"場面がない：{'、'.join(unknown)}（ある場面：{'、'.join(scenes)}）")
     scenes = [name for name in scenes if not sys.argv[1:] or name in sys.argv[1:]]
     drives = kernel.GetLogicalDrives()
-    free = [chr(65 + at) for at in range(25, 3, -1) if not drives >> at & 1]
-    if len(free) < len(scenes):
-        sys.exit(f"空いているドライブ文字が足りない：{len(scenes)} 場面に対して {len(free)} 個")
-    running = []
+    letters = queue.SimpleQueue()
+    for at in range(25, 3, -1):
+        if not drives >> at & 1:
+            letters.put(chr(65 + at))
+    if letters.empty():
+        sys.exit("空いているドライブ文字がない")
     failed = 0
+    pool = ThreadPoolExecutor(letters.qsize())
     try:
-        for name, letter in zip(scenes, free, strict=False):
-            own_name, work = f"alcedo-test-{name}-{os.getpid()}", tempfile.mkdtemp(prefix="alcedo-e2e-")
-            process = subprocess.Popen([sys.executable, __file__, "--scene", letter, name, own_name, work], stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-            running.append((name, process, f"{letter}:", own_name, work))
-        for name, process, *_ in running:
-            try:
-                output = process.communicate(timeout=60)[0]
-            except subprocess.TimeoutExpired:
-                process.kill()
-                output = f"{process.communicate()[0]}60 秒を過ぎても終わらないため、止めた"
-            failed += process.returncode != 0
-            print(f"{'NG' if process.returncode else 'OK'} {name}: {globals()[f'scene_{name}'].__doc__}")
-            if process.returncode:
+        for name, (code, output) in zip(scenes, pool.map(lambda name: start_scene(name, letters), scenes), strict=True):
+            failed += code != 0
+            print(f"{'NG' if code else 'OK'} {name}: {globals()[f'scene_{name}'].__doc__}")
+            if code:
                 print(output)
     finally:
-        for _, process, drive, own_name, work in running:
-            process.kill()
-            process.wait()
-            clean(drive, own_name, work)
-    print(f"{len(running)} 場面のうち {failed} 場面が失敗")
+        pool.shutdown(cancel_futures=True)
+    print(f"{len(scenes)} 場面のうち {failed} 場面が失敗")
     return failed != 0
 
 
