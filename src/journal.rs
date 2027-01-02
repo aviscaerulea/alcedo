@@ -12,9 +12,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND, HANDLE,
-};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Ioctl::*;
 
@@ -275,8 +273,7 @@ fn related(seen: &HashMap<u32, Seen>, known: &Known) -> HashSet<u32> {
 
 /// 開けなかった番号の扱いの決定。
 fn fate(error: &io::Error, seen: &Seen, number: u32, known: &Known) -> Fate {
-    let is_gone = volume::is_error(error, ERROR_INVALID_PARAMETER.0) || is_missing(error);
-    if is_gone || seen.created {
+    if links::is_gone(error) || seen.created {
         return Fate::Gone;
     }
     match known.names.get(&number) {
@@ -285,12 +282,6 @@ fn fate(error: &io::Error, seen: &Seen, number: u32, known: &Known) -> Fate {
         Some(1) if !known.folders.contains(&number) => Fate::Gone,
         Some(_) => Fate::Unclear,
     }
-}
-
-/// パスが見つからないエラーかの判定。
-fn is_missing(error: &io::Error) -> bool {
-    volume::is_error(error, ERROR_FILE_NOT_FOUND.0)
-        || volume::is_error(error, ERROR_PATH_NOT_FOUND.0)
 }
 
 /// 開いたファイルの情報。

@@ -1,6 +1,7 @@
 //! 識別番号から引く、ファイルとフォルダーの名前。中身は読まない。
 
 use crate::mft::Name;
+use crate::volume::is_error;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
@@ -10,7 +11,10 @@ use windows::Wdk::Storage::FileSystem::{
     FILE_LINK_ENTRY_INFORMATION, FILE_LINKS_INFORMATION, FileHardLinkInformation,
     NtQueryInformationFile,
 };
-use windows::Win32::Foundation::{HANDLE, RtlNtStatusToDosError, STATUS_BUFFER_OVERFLOW};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND, HANDLE,
+    RtlNtStatusToDosError, STATUS_BUFFER_OVERFLOW,
+};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -40,6 +44,16 @@ pub fn open(volume: &File, reference: u64) -> io::Result<File> {
         .map(|handle| File::from_raw_handle(handle.0))
     }
     .map_err(|_| io::Error::last_os_error())
+}
+
+/// `open` か `names` のエラーが、ファイルが既にないことを示すかの判定。
+pub fn is_gone(error: &io::Error) -> bool {
+    let codes = [
+        ERROR_INVALID_PARAMETER,
+        ERROR_FILE_NOT_FOUND,
+        ERROR_PATH_NOT_FOUND,
+    ];
+    codes.iter().any(|code| is_error(error, code.0))
 }
 
 /// 開いたファイルかフォルダーの、すべての名前（ハードリンク）と、親フォルダーの識別番号。

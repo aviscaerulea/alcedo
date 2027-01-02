@@ -18,6 +18,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(120);
+const MANY: usize = 900;
 
 fn main() {
     let mut arguments = std::env::args().skip(1).map(PathBuf::from);
@@ -44,6 +45,14 @@ fn check(work: &Path) -> Vec<String> {
     ] {
         put(name);
     }
+    let many = files.join("links");
+    fs::create_dir(&many).unwrap();
+    fs::write(many.join("alcedolinks-0.txt"), "").unwrap();
+    let link = |at: usize| {
+        let name = format!("alcedolinks-{at}-{}.txt", "x".repeat(100));
+        fs::hard_link(many.join("alcedolinks-0.txt"), many.join(name)).unwrap();
+    };
+    (1..MANY).for_each(link);
     let drive = work.to_str().unwrap()[..2].to_owned();
     let mut settings = Settings::default();
     settings.rules.roots = vec![format!("{drive}\\")];
@@ -78,6 +87,7 @@ fn check(work: &Path) -> Vec<String> {
     .unwrap();
     fs::remove_file(files.join("alcedocheck-gone.txt")).unwrap();
     fs::rename(files.join("before"), files.join("after")).unwrap();
+    link(MANY);
     let begin = Instant::now();
     engine.update_now();
     updated.recv_timeout(LIMIT).expect("更新が終わらない");
@@ -89,6 +99,9 @@ fn check(work: &Path) -> Vec<String> {
         "alcedocheck-renamed.txt",
     ];
     expect(&engine, &files, &now);
+    let linked = engine.search("alcedolinks-", 2 * MANY).len();
+    assert_eq!(linked, MANY + 1, "IDX-11: ハードリンクの名前が欠ける");
+    lines.push(format!("OK IDX-11 ハードリンクの名前：{linked} 件"));
 
     engine.save().unwrap();
     let index = data.join(format!("index-{}.bin", &drive[..1]));

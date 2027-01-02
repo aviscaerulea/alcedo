@@ -46,6 +46,8 @@ pub enum AttributeList {
 pub struct Record {
     /// フォルダーかどうか。
     pub folder: bool,
+    /// レコード番号を使い回すたびに増える値。
+    pub sequence: u16,
     /// 続きのレコードのとき、元のレコード番号。
     pub base: Option<u32>,
     /// 更新日時（1970 年からの秒数）。
@@ -84,6 +86,7 @@ pub fn parse_restored(bytes: &[u8]) -> Option<Record> {
     }
     let mut record = Record {
         folder: u16_at(bytes, 0x16)? & 2 != 0,
+        sequence: u16_at(bytes, 0x10)?,
         base: Some(u64_at(bytes, 0x20)? as u32).filter(|&b| b != 0),
         ..Record::default()
     };
@@ -302,8 +305,9 @@ mod tests {
                 file_name(0x41, 3, "別名.txt"),
             ],
         );
+        bytes[0x10..0x12].copy_from_slice(&0x0203u16.to_le_bytes());
         let parsed = parse(&mut bytes).unwrap();
-        assert_eq!(parsed.modified, 1000);
+        assert_eq!((parsed.modified, parsed.sequence), (1000, 0x0203));
         assert!(!parsed.folder);
         assert_eq!(
             parsed.names,

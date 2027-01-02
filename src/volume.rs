@@ -1,6 +1,7 @@
 //! NTFS のドライブの MFT と変更履歴の読み取り。管理者権限が要る。
 
 use crate::index::Item;
+use crate::links;
 use crate::mft::{self, AttributeList, FIRST_USER_RECORD, Name, ROOT_RECORD, Record, Run};
 use crate::protocol::{self, Position, Reply, Request};
 use std::collections::HashMap;
@@ -12,13 +13,14 @@ use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{
-    ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER, ERROR_JOURNAL_ENTRY_DELETED,
+    ERROR_ACCESS_DENIED, ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER, ERROR_JOURNAL_ENTRY_DELETED,
     ERROR_JOURNAL_NOT_ACTIVE, HANDLE,
 };
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::*;
 
+const MFT_RECORD: u32 = 0;
 const SCAN_BYTES: usize = 4 << 20;
 const JOURNAL_BYTES: usize = 1 << 20;
 const JOURNAL_MAXIMUM: u64 = 64 << 20;
@@ -278,6 +280,9 @@ impl Volume {
     }
 
     /// 続きのレコードの名前と `$DATA` も含めた、レコード 1 件の読み取り。
+    ///
+    /// 属性の一覧がクラスタにあるファイルでは、名前だけを、ファイルを開いて引く。
+    /// クラスタの内容には、ディスクに書く前の変更が入っていないためである。
     fn whole_record(&self, number: u32) -> io::Result<Option<Record>> {
         let Some(mut record) = self.record(number)?.filter(|r| r.base.is_none()) else {
             return Ok(None);
@@ -285,7 +290,13 @@ impl Volume {
         let list = match record.list.take() {
             None => return Ok(Some(record)),
             Some(AttributeList::Here(bytes)) => bytes,
-            Some(AttributeList::Elsewhere(runs, length)) => self.read_runs(&runs, length)?,
+            Some(AttributeList::Elsewhere(runs, length)) if number == MFT_RECORD => {
+                self.read_runs(&runs, length)?
+            }
+            Some(AttributeList::Elsewhere(..)) => {
+                let names = self.names(number, record.sequence)?;
+                return Ok(names.map(|names| Record { names, ..record }));
+            }
         };
         for more in mft::continuation_records(&list, number) {
             if let Some(more) = self.record(more)? {
@@ -294,6 +305,15 @@ impl Volume {
             }
         }
         Ok(Some(record))
+    }
+
+    /// ファイルを開いて引いた、すべての名前。ファイルが既にない場合は `None` を返す。
+    fn names(&self, number: u32, sequence: u16) -> io::Result<Option<Vec<Name>>> {
+        let reference = (sequence as u64) << 48 | number as u64;
+        match links::open(&self.file, reference).and_then(|file| links::names(&file)) {
+            Err(error) if links::is_gone(&error) => Ok(None),
+            names => names.map(Some),
+        }
     }
 
     /// クラスタに置かれた値の読み取り。
@@ -313,7 +333,7 @@ impl Volume {
     /// すべてのレコードの読み取り。
     fn harvest(&self) -> io::Result<Harvest> {
         let mft = self
-            .whole_record(0)?
+            .whole_record(MFT_RECORD)?
             .ok_or_else(|| io::Error::other("MFT の場所を読めない"))?;
         let mut harvest = Harvest {
             folder: vec![false; self.record_count as usize],
@@ -421,16 +441,19 @@ impl Volume {
     }
 
     /// 変更のあったレコードの、今の内容の読み取り。
+    ///
+    /// 名前を引くために開くことを拒まれたものは、前に読んだ内容を保つために結果から除く。
     fn current(&self, touched: Touched) -> io::Result<Vec<Current>> {
         touched
             .into_iter()
             .filter(|(record, _)| *record >= FIRST_USER_RECORD && *record != ROOT_RECORD)
-            .map(|(record, created)| {
-                Ok(Current {
+            .filter_map(|(record, created)| match self.whole_record(record) {
+                Err(error) if is_error(&error, ERROR_ACCESS_DENIED.0) => None,
+                content => Some(content.map(|content| Current {
                     record,
                     created,
-                    content: self.whole_record(record)?,
-                })
+                    content,
+                })),
             })
             .collect()
     }
