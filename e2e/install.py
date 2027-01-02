@@ -9,6 +9,7 @@
 # scripts/install.py を、一時フォルダーと一時的なレジストリキーに向けて実行する。
 # UAC の昇格、タスク スケジューラ、プログラムの起動と終了は偽物に替え、呼び出しだけを記録する。
 # 例外として、昇格のコマンドは、昇格の指定を外して実物の PowerShell で確かめる。
+# 起動のコマンドは、画面を出さない偽の本体を、実物のエクスプローラーから起動して確かめる。
 # Windows のエラーの文の読み取りは、ないタスクを実物の schtasks に問い合わせて確かめる（読み取りのみ）。
 #
 # 引数: なし
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import venv
 import winreg
 from pathlib import Path
 
@@ -42,6 +44,7 @@ start = subprocess.Popen
 sleep = time.sleep
 run = subprocess.run
 elevate = target.elevate
+launch = target.start
 copy = target.shutil.copyfile
 
 
@@ -82,11 +85,11 @@ def check_elevation():
             return str(stop)
         return None
 
-    subprocess.run, subprocess.Popen, sys.executable = run_unelevated, start, str(program)
+    subprocess.run, sys.executable = run_unelevated, str(program)
     try:
         failed, succeeded = failure(1), failure(0)
     finally:
-        subprocess.run, subprocess.Popen, sys.executable = fake_run, fake_start, python
+        subprocess.run, sys.executable = fake_run, python
     if failed is None:
         sys.exit("NG INS-9：昇格した側の失敗が伝わらない")
     if str(program.parent) not in failed:
@@ -96,9 +99,42 @@ def check_elevation():
     print("OK INS-1、INS-9：引用符を含むパスでの実行と、成功と失敗の判別")
 
 
-def fake_start(command, **_options):
-    """プログラムの起動の偽物"""
-    calls.append((Path(command[0]).name, "起動"))
+def fake_start(program):
+    """本体の起動の偽物"""
+    calls.append((Path(program).name, "起動"))
+
+
+def check_launch():
+    """本体をエクスプローラーが起動し、導入スクリプトの権限と環境変数を引き継がないことの検査"""
+    report = root / "launched.txt"
+    folder = root / "O'Brien’s" / "body"
+    venv.create(folder)
+    (folder / "Lib" / "site-packages" / "sitecustomize.py").write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        f"half, report = Path({str(report.with_suffix('.new'))!r}), Path({str(report)!r})\n"
+        "half.write_text(os.environ.get('ALCEDO_TEST_MARK', 'なし'), encoding='utf-8')\n"
+        "half.rename(report)\n"
+        "os._exit(0)\n",
+        encoding="utf-8",
+    )
+
+    os.environ["ALCEDO_TEST_MARK"] = "導入スクリプト"
+    subprocess.run = run
+    try:
+        launch(folder / "Scripts" / "pythonw.exe")
+    finally:
+        subprocess.run = fake_run
+        del os.environ["ALCEDO_TEST_MARK"]
+    for _ in range(200):
+        if report.exists():
+            break
+        sleep(0.05)
+    else:
+        sys.exit("NG INS-11：本体が起動しない")
+    if (mark := report.read_text(encoding="utf-8")) != "なし":
+        sys.exit(f"NG INS-11：導入スクリプトが本体を直接起動した：{mark}")
+    print("OK INS-11：エクスプローラーからの本体の起動")
 
 
 def copy_halfway(source, to):
@@ -205,7 +241,7 @@ except RuntimeError as e:
         sys.exit(f"NG INS-9：Windows の文が文字化けする：{e}")
     print("OK INS-9：Windows のエラーの文の読み取り")
 subprocess.run = fake_run
-subprocess.Popen = fake_start
+target.start = fake_start
 time.sleep = lambda seconds: sleep(seconds / 10)
 PROGRAMS.mkdir()
 put("alcedo", BUILT)
@@ -213,6 +249,7 @@ new = {"alcedo"}
 winreg.CreateKey(winreg.HKEY_CURRENT_USER, target.RUN).Close()
 try:
     check_elevation()
+    check_launch()
     check_refused("INS-9：新しい導入の承認を断った", lambda: target.install(BUILT))
     check("INS-9：新しい導入の承認を断った", set(), set(), set(), False)
     calls.clear()

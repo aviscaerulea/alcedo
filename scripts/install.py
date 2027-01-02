@@ -57,21 +57,25 @@ TASK = """<?xml version="1.0" encoding="UTF-16"?>
 """
 
 
-def elevate(action, *values):
-    """管理者権限のプロセスでの、処理の実行と待機
+def powershell(command, **variables):
+    """Windows PowerShell でのコマンドの実行
 
     Windows PowerShell は、PowerShell 7 から PSModulePath を引き継ぐと別の版の部品を読んで失敗しうるため、除いて渡す。
     パスは引用符を含みうるため、コマンドの文字列に埋め込まず、環境変数で渡す。
     """
+    environment = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
+    return subprocess.run(["powershell", "-NoProfile", "-Command", command], env=environment | variables, check=False)
+
+
+def elevate(action, *values):
+    """管理者権限のプロセスでの、処理の実行と待機"""
     with tempfile.TemporaryDirectory(prefix="alcedo-") as folder:
         report = Path(folder) / "error.txt"
         report.touch()
         words = [str(Path(__file__).resolve()), action, str(report), *values]
         command = "exit (Start-Process $env:ALCEDO_ELEVATE_PROGRAM -ArgumentList $env:ALCEDO_ELEVATE_ARGUMENTS -Verb RunAs -WindowStyle Hidden -Wait -PassThru).ExitCode"
-        environment = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
-        environment |= {"ALCEDO_ELEVATE_PROGRAM": sys.executable, "ALCEDO_ELEVATE_ARGUMENTS": subprocess.list2cmdline(words)}
-        code = subprocess.run(["powershell", "-NoProfile", "-Command", command], env=environment, check=False).returncode
-        if code:
+        arguments = subprocess.list2cmdline(words)
+        if powershell(command, ALCEDO_ELEVATE_PROGRAM=sys.executable, ALCEDO_ELEVATE_ARGUMENTS=arguments).returncode:
             sys.exit(report.read_text(encoding="utf-8") or "管理者としての実行が承認されなかった")
 
 
@@ -163,8 +167,14 @@ def quit_running(*others):
 
 
 def start(program):
-    """導入した本体の起動"""
-    subprocess.Popen([str(program)], cwd=Path.home())
+    """導入した本体の、エクスプローラーを通した起動
+
+    エクスプローラーは利用者の通常の権限で動くため、管理者の端末から実行しても、本体に管理者権限が渡らない。
+    """
+    desktop = "(New-Object -ComObject Shell.Application).Windows().Item([uint32]8)"
+    command = f"{desktop}.Document.Application.ShellExecute($env:ALCEDO_START_PROGRAM, '', $env:USERPROFILE)"
+    if powershell(command, ALCEDO_START_PROGRAM=str(program)).returncode:
+        print(f"alcedo を起動できなかったため、エクスプローラーで開いて起動する必要がある：{program}", file=sys.stderr)
 
 
 @contextlib.contextmanager
@@ -210,7 +220,7 @@ def install(source):
             winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, f'"{FOLDER / "alcedo.exe"}"')
     start(FOLDER / "alcedo.exe")
     tell_leftover(OLD_NAME)
-    print(f"{FOLDER} に導入し、起動した")
+    print(f"{FOLDER} に導入した")
 
 
 def uninstall():
