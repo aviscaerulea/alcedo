@@ -177,7 +177,7 @@ class Tray:
     """
 
     def __init__(self):
-        self.calls, self.window, self.message, self.notice = [], None, 0, ""
+        self.calls, self.window, self.message, self.notice, self.refuses = [], None, 0, "", False
         ready = threading.Event()
         threading.Thread(target=self._run, args=(ready,), daemon=True).start()
         assert ready.wait(5)
@@ -200,6 +200,8 @@ class Tray:
         copy = C.cast(lparam, C.POINTER(CopyData))[0]
         raw = C.string_at(copy.data, copy.size)
         call, _, owner, _, flags, notify = struct.unpack_from("<6I", raw, 4)
+        if self.refuses:
+            return 0
         if call == NIM_ADD:
             self.window, self.message = owner, notify
         if call == NIM_MODIFY and flags & 0x10:
@@ -1178,6 +1180,27 @@ def scene_failures():
     again = App().ready()
     again.show()
     again.finds("stay", ["stay.txt"])
+
+
+def scene_tray():
+    """SET-17：通知領域への登録のやり直し"""
+    configure()
+    TRAY.refuses = True
+    app = App().ready()
+    app.show()
+    app.key(VK_ESCAPE)
+    assert until(lambda: not app.visible())
+    TRAY.refuses = False
+    assert not until(lambda: TRAY.calls, 1), f"LOD-1: 検索バーを閉じている間に登録をやり直した：{TRAY.calls}"
+    app.show()
+    assert until(lambda: NIM_ADD in TRAY.calls), "SET-17: 検索バーを開いても登録をやり直さない"
+    app.settings().close()
+    app.key(VK_ESCAPE)
+    assert until(lambda: not app.visible())
+    app.show()
+    assert not until(lambda: TRAY.calls.count(NIM_ADD) > 1, 1), "SET-17: 登録できているのに登録し直した"
+    user.PostMessageW(app.bar, user.RegisterWindowMessageW("TaskbarCreated"), 0, 0)
+    assert until(lambda: TRAY.calls.count(NIM_ADD) == 2), "SET-17: 通知領域が作り直されても登録しない"
 
 
 def scene_hotkey():

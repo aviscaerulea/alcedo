@@ -1,5 +1,6 @@
 //! 通知領域のアイコン。
 
+use std::cell::Cell;
 use std::sync::OnceLock;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::*;
@@ -9,6 +10,7 @@ use windows::core::w;
 /// 通知領域のアイコン。破棄すると消える。
 pub struct Tray {
     data: NOTIFYICONDATAW,
+    is_added: Cell<bool>,
 }
 
 impl Tray {
@@ -27,7 +29,10 @@ impl Tray {
         };
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         write(&mut data.szTip, "alcedo");
-        let tray = Tray { data };
+        let tray = Tray {
+            data,
+            is_added: Cell::new(false),
+        };
         tray.add();
         tray
     }
@@ -36,8 +41,15 @@ impl Tray {
     ///
     /// 通知領域が作り直されたとき（`is_recreated`）にも呼ぶ。
     pub fn add(&self) {
-        notify(NIM_ADD, &self.data);
+        self.is_added.set(notify(NIM_ADD, &self.data));
         notify(NIM_SETVERSION, &self.data);
+    }
+
+    /// 登録に失敗していた場合の、登録のやり直し。
+    pub fn add_if_missing(&self) {
+        if !self.is_added.get() {
+            self.add();
+        }
     }
 
     /// 通知の表示。
@@ -66,10 +78,10 @@ fn write(to: &mut [u16], text: &str) {
     }
 }
 
-/// 通知領域への指示。
-fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) {
+/// 通知領域への指示。受け付けられたとき `true` を返す。
+fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
     // SAFETY: 構造体は呼び出しの間有効である。
-    let _ = unsafe { Shell_NotifyIconW(message, data) };
+    unsafe { Shell_NotifyIconW(message, data) }.as_bool()
 }
 
 /// 通知領域が作り直されたことを知らせるメッセージかの判定。

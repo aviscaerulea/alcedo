@@ -378,6 +378,9 @@ impl Bar {
             let _ = ShowWindow(self.window, SW_SHOW);
         }
         self.focus();
+        if let Some(tray) = &*self.tray.borrow() {
+            tray.add_if_missing();
+        }
     }
 
     /// 別のスレッドでの、アプリの一覧の読み直し。
