@@ -33,14 +33,14 @@ Smaller values mean faster or lighter.
 | Item | alcedo | Everything |
 | --- | --- | --- |
 | From launch to the first search results | 0.16 s | 0.26 s |
-| Search (matching names only) | Not available | 5 ms |
-| Search (matching folder names too) | 9 ms | 30 ms |
+| Search (default settings) | 9 ms (matches folder names too) | 5 ms (matches names only) |
+| Search (both matching folder names) | 9 ms | 30 ms |
 | Memory while idle | 44 MB | 80 MB |
 | CPU usage while idle (share of the whole PC) | 0.01% | 0.02% |
 | Size of the index files | 36 MB | 33 MB |
 
-By default, Everything matches names only, and such a search finishes faster than in alcedo.
 alcedo always matches folder names too.
+With default settings, Everything is faster because it matches names only; when both match folder names, alcedo is faster.
 
 The figures were measured under these conditions:
 
