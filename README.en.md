@@ -201,6 +201,7 @@ If you choose "新しい共有ドライブも自動で検索する" (search new 
 - Only names are searched, not file contents
 - Changes on drives other than fixed drives, such as Google Drive, appear after the next index update (to reflect them right away, use "すべて更新" (update all) in the settings window)
 - Changes that other people make in Google Drive may take up to one day to appear
+- The Google Drive settings work only when its folders are named "マイドライブ" (My Drive) and "共有ドライブ" (Shared drives), as in the Japanese version
 - The more places you search, the more memory and search time are used
 - Once after startup, it connects to GitHub to check for a new version (search terms and file names are not sent)
 - The user interface is in Japanese only
