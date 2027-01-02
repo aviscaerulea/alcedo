@@ -1,7 +1,7 @@
 //! Google ドライブのうち、検索の対象にするものを選ぶ画面。
 
 use crate::ui::dress::Dress;
-use crate::ui::settings::{Part, create_controls, move_controls};
+use crate::ui::settings::{Part, create_controls, move_controls, place_form};
 use crate::ui::theme::Theme;
 use crate::ui::{theme::font, wide};
 use alcedo::google::Choice;
@@ -11,7 +11,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, PWSTR, Result, w};
@@ -197,46 +197,16 @@ impl Form {
     ///
     /// `place` がなければ、元の画面の中央に置く。
     fn fit(&self, dpi: u32, place: Option<RECT>) {
+        let dpi = place_form(self.window, (WIDTH, HEIGHT), dpi, place);
         let scale = |length: i32| length * dpi as i32 / 96;
-        let mut frame = RECT {
-            right: scale(WIDTH),
-            bottom: scale(HEIGHT),
-            ..Default::default()
-        };
-        // SAFETY: 自分のウィンドウと、呼び出しの間有効な受け取り先だけを渡し、
-        // 古いフォントは部品が新しいフォントに替わった後に破棄する。
-        unsafe {
-            let _ = AdjustWindowRectExForDpi(&mut frame, STYLE, false, WS_EX_DLGMODALFRAME, dpi);
-            let place = place.unwrap_or_else(|| {
-                let mut around = RECT::default();
-                let _ = GetWindowRect(self.owner, &mut around);
-                let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
-                let left = (around.left + around.right - width) / 2;
-                let top = (around.top + around.bottom - height) / 2;
-                RECT {
-                    left,
-                    top,
-                    right: left + width,
-                    bottom: top + height,
-                }
-            });
-            let _ = SetWindowPos(
-                self.window,
-                None,
-                place.left,
-                place.top,
-                place.right - place.left,
-                place.bottom - place.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            let old = self
-                .font
-                .replace(font("Yu Gothic UI", scale(15), FW_NORMAL));
-            move_controls(&self.controls, self.font.get(), dpi);
-            self.send(SHARED, LVM_SETCOLUMNWIDTH, 0, scale(410) as isize);
-            if !old.is_invalid() {
-                let _ = DeleteObject(old.into());
-            }
+        let old = self
+            .font
+            .replace(font("Yu Gothic UI", scale(15), FW_NORMAL));
+        move_controls(&self.controls, self.font.get(), dpi);
+        self.send(SHARED, LVM_SETCOLUMNWIDTH, 0, scale(410) as isize);
+        if !old.is_invalid() {
+            // SAFETY: 自分で作ったフォントを、部品が新しいフォントに替わった後に、1 回だけ破棄する。
+            let _ = unsafe { DeleteObject(old.into()) };
         }
     }
 

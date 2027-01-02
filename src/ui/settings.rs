@@ -24,7 +24,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -313,56 +313,13 @@ impl Form {
     ///
     /// `place` は Windows が勧める位置で、`None` のとき画面の中央とする。
     fn fit(&self, dpi: u32, place: Option<RECT>) {
-        let scale = |length: i32| length * dpi as i32 / 96;
-        // SAFETY: 自分のウィンドウと、呼び出しの間有効な受け取り先だけを渡す。
-        unsafe {
-            let mut frame = RECT {
-                left: 0,
-                top: 0,
-                right: scale(WIDTH),
-                bottom: scale(HEIGHT),
-            };
-            let style = WINDOW_STYLE(GetWindowLongW(self.window, GWL_STYLE) as u32);
-            let _ = windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi(
-                &mut frame,
-                style,
-                false,
-                WS_EX_CONTROLPARENT,
-                dpi,
-            );
-            let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
-            let (x, y) = place.map_or_else(
-                || {
-                    let mut info = MONITORINFO {
-                        cbSize: size_of::<MONITORINFO>() as u32,
-                        ..Default::default()
-                    };
-                    let _ = GetMonitorInfoW(
-                        MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST),
-                        &mut info,
-                    );
-                    let work = info.rcWork;
-                    let y = work.top + ((work.bottom - work.top - height) / 2).max(0);
-                    (work.left + (work.right - work.left - width) / 2, y)
-                },
-                |place| (place.left, place.top),
-            );
-            let _ = SetWindowPos(
-                self.window,
-                None,
-                x,
-                y,
-                width,
-                height,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            let old = self
-                .font
-                .replace(font("Yu Gothic UI", scale(15), FW_NORMAL));
-            move_controls(&self.controls, self.font.get(), dpi);
-            self.list.fit(dpi);
-            let _ = DeleteObject(old.into());
-        }
+        let dpi = place_form(self.window, (WIDTH, HEIGHT), dpi, place);
+        let height = 15 * dpi as i32 / 96;
+        let old = self.font.replace(font("Yu Gothic UI", height, FW_NORMAL));
+        move_controls(&self.controls, self.font.get(), dpi);
+        self.list.fit(dpi);
+        // SAFETY: 自分で作ったフォントを、部品が新しいフォントに替わった後に、1 回だけ破棄する。
+        let _ = unsafe { DeleteObject(old.into()) };
     }
 
     /// 部品の取得。
@@ -1093,6 +1050,61 @@ pub fn create_controls(window: HWND, parts: &[Part]) -> Result<Vec<(HWND, RECT)>
         .collect()
 }
 
+/// 作業領域に収まる大きさでの、画面の配置。中の部品に使う拡大率を返す。
+///
+/// `size` は拡大率 100% での中身の幅と高さ、`place` は Windows が勧める位置とする。
+/// `place` がないときは、持ち主の画面の中央に置き、持ち主がなければ作業領域の中央に置く。
+pub fn place_form(window: HWND, size: (i32, i32), dpi: u32, place: Option<RECT>) -> u32 {
+    // SAFETY: 自分のウィンドウと、呼び出しの間有効な受け取り先だけを渡す。
+    unsafe {
+        let owner = GetWindow(window, GW_OWNER).ok();
+        let near = owner.filter(|_| place.is_none()).unwrap_or(window);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = MonitorFromWindow(near, MONITOR_DEFAULTTONEAREST);
+        let _ = GetMonitorInfoW(monitor, &mut info);
+        let work = info.rcWork;
+        let mut around = work;
+        if let Some(owner) = owner {
+            let _ = GetWindowRect(owner, &mut around);
+        }
+        let mut frame = RECT::default();
+        let style = WINDOW_STYLE(GetWindowLongW(window, GWL_STYLE) as u32);
+        let extended = WINDOW_EX_STYLE(GetWindowLongW(window, GWL_EXSTYLE) as u32);
+        let _ = AdjustWindowRectExForDpi(&mut frame, style, false, extended, dpi);
+        let (side, above) = (frame.right - frame.left, frame.bottom - frame.top);
+        let room = (
+            work.right - work.left - side,
+            work.bottom - work.top - above,
+        );
+        let fitted = fitting_dpi(dpi, size, room);
+        let width = size.0 * fitted as i32 / 96 + side;
+        let height = size.1 * fitted as i32 / 96 + above;
+        let (mut x, mut y) = match place {
+            Some(place) => (place.left, place.top),
+            None => (
+                (around.left + around.right - width) / 2,
+                (around.top + around.bottom - height) / 2,
+            ),
+        };
+        if place.is_none() || fitted < dpi {
+            x = x.min(work.right - width).max(work.left);
+            y = y.min(work.bottom - height).max(work.top);
+        }
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(window, None, x, y, width, height, flags);
+        fitted
+    }
+}
+
+/// 拡大率 100% で `size` の中身が `room` に収まる、`dpi` 以下で最大の拡大率。
+fn fitting_dpi(dpi: u32, size: (i32, i32), room: (i32, i32)) -> u32 {
+    let most = (room.0 * 96 / size.0).min(room.1 * 96 / size.1);
+    dpi.min(most.max(1) as u32)
+}
+
 /// 拡大率に合わせた、部品の文字と位置の変更。
 pub fn move_controls(controls: &[(HWND, RECT)], font: HFONT, dpi: u32) {
     let scale = |length: i32| length * dpi as i32 / 96;
@@ -1379,6 +1391,19 @@ mod tests {
             (VK_PAUSE, "Pause"),
         ] {
             assert_eq!(key_text(key.0.into()), name);
+        }
+    }
+
+    #[test]
+    fn set_21_shrinks_only_a_form_larger_than_the_work_area() {
+        let size = (WIDTH, HEIGHT);
+        assert_eq!(fitting_dpi(96, size, (1900, 1000)), 96);
+        assert_eq!(fitting_dpi(96, size, (WIDTH, HEIGHT)), 96);
+        for (dpi, room) in [(120, (1350, 680)), (168, (1900, 980)), (192, (1200, 1500))] {
+            let fitted = fitting_dpi(dpi, size, room);
+            let fits =
+                |dpi: u32| size.0 * dpi as i32 <= room.0 * 96 && size.1 * dpi as i32 <= room.1 * 96;
+            assert!(fits(fitted) && !fits(fitted + 1) && fitted < dpi, "{dpi}");
         }
     }
 

@@ -43,7 +43,7 @@ WM_KEYDOWN, WM_CHAR, WM_SYSKEYDOWN, WM_COMMAND, WM_HOTKEY = 0x100, 0x102, 0x104,
 WM_SETFOCUS, WM_KILLFOCUS = 0x7, 0x8
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP = 0x201, 0x202, 0x204, 0x205
 WM_ACTIVATE, WM_MOUSEACTIVATE, MA_NOACTIVATE, WM_NCLBUTTONDOWN, VK_F2 = 0x6, 0x21, 3, 0xA1, 0x71
-WM_COPYDATA, WM_CONTEXTMENU, NIN_SELECT, WM_MOUSEMOVE = 0x4A, 0x7B, 0x400, 0x200
+WM_COPYDATA, WM_CONTEXTMENU, NIN_SELECT, WM_MOUSEMOVE, WM_DPICHANGED = 0x4A, 0x7B, 0x400, 0x200, 0x2E0
 LB_GETTEXT, LB_GETTEXTLEN, LB_GETCOUNT, LB_SETCURSEL, LB_GETCURSEL = 0x189, 0x18A, 0x18B, 0x186, 0x188
 LB_GETITEMHEIGHT, LB_GETTOPINDEX, TTM_GETTEXT = 0x1A1, 0x18E, 0x438
 CB_SETCURSEL, CBN_SELCHANGE = 0x14E, 1
@@ -432,6 +432,11 @@ def area_of(window):
     area = W.RECT()
     user.GetWindowRect(W.HWND(window), C.byref(area))
     return area
+
+
+def change_dpi(window, dpi, place):
+    """画面の拡大率の変更の通知。`place` は Windows が勧める位置とする"""
+    user.SendMessageW(window, WM_DPICHANGED, dpi << 16 | dpi, C.byref(W.RECT(*place)))
 
 
 def put(*names, text=""):
@@ -1285,6 +1290,43 @@ def scene_startup():
     form.click(SAVE)
     assert registered(APPROVED) is None and registered(RUN), "SET-20: 有効にしても、無効のまま残る"
     assert state() == (1, False), f"SET-20: 解除した後も無効と出る：{form.text(STARTUP)}"
+
+
+def scene_fit():
+    """SET-21：作業領域に収まらない設定画面と、Google ドライブの選択画面"""
+    os.environ["ALCEDO_GOOGLE_DRIVE"] = DRIVE
+    Path(DRIVE, "/", "共有ドライブ", "営業").mkdir(parents=True)
+    configure()
+    app = App().ready()
+    form = app.settings()
+    work = W.RECT()
+    user.SystemParametersInfoW(0x30, 0, C.byref(work), 0)
+
+    def check(window, size, buttons, name):
+        """拡大率 1000% への変更で作業領域に収まり、元の拡大率で元の大きさに戻るかの検査"""
+        place = lambda: ((area := area_of(window)).left, area.top, area.right, area.bottom)
+        before, dpi = place(), user.GetDpiForWindow(W.HWND(window))
+        change_dpi(window, 960, (before[0], before[1], before[0] + size[0] * 10, before[1] + size[1] * 10))
+        area = area_of(window)
+        assert area.left >= work.left and area.top >= work.top and area.right <= work.right and area.bottom <= work.bottom, \
+            f"SET-21: {name}が作業領域からはみ出す：{place()}"
+        full = max((area.right - area.left) / (work.right - work.left), (area.bottom - area.top) / (work.bottom - work.top))
+        assert full > 0.9, f"SET-21: {name}を必要以上に縮めた：{place()}"
+        shoot(window, f"large-{name}")
+        ratios = set()
+        for button, width in buttons:
+            part = area_of(user.GetDlgItem(window, button))
+            assert part.right < area.right and part.bottom < area.bottom, f"SET-21: {name}のボタンが画面の外に出る：{button}"
+            ratios.add((part.right - part.left) / width)
+        assert max(ratios) - min(ratios) < 0.05, f"SET-21: {name}の部品の倍率がそろわない：{ratios}"
+        change_dpi(window, dpi, before)
+        assert place() == before, f"SET-21: {name}の大きさが元に戻らない：{place()} != {before}"
+
+    check(form.window, (940, 640), [(SAVE, 108), (2, 108), (EXCLUSION_ADD, 158)], "設定画面")
+    user.PostMessageW(form.part(16), BM_CLICK, 0, 0)
+    google = lambda: user.FindWindowExW(None, None, "alcedo-google", None)
+    assert until(lambda: google() and user.IsWindowVisible(W.HWND(google()))), f"選択画面が開かない：{form.text(MESSAGE)}"
+    check(google(), (480, 520), [(1, 108), (2, 108), (42, 440)], "選択画面")
 
 
 def scene_hotkey():
