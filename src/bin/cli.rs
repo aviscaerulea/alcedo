@@ -84,7 +84,7 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, String> {
         match argument.as_str() {
             "--skill" => return Ok(Command::Show(skill::text(VERSION))),
             "--version" => return Ok(Command::Show(format!("alcedo-cli {VERSION}\n"))),
-            "--help" | "-h" => return Ok(Command::Show(USAGE.to_owned())),
+            "--help" => return Ok(Command::Show(USAGE.to_owned())),
             "--limit" => {
                 limit = arguments
                     .next()
@@ -139,6 +139,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(text(&["見積", "-下書き"]), "見積 -下書き");
+        assert_eq!(text(&["見積", "-h"]), "見積 -h");
         assert_eq!(text(&["\"見積 2026\""]), "\"見積 2026\"");
         assert_eq!(text(&["見積", "\"?\"", "a?"]), "見積 \"?\" a?");
         assert_eq!(text(&["見積", "?"]), "見積 ?");
