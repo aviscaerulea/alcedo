@@ -513,6 +513,7 @@ pub fn start(engine: Arc<Engine>, outside: Outside) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::engine::tests::undo;
     use crate::engine::{Change, Exclusion, Found};
     use crate::index::Item;
     use crate::journal::tests::{Place, place};
@@ -917,7 +918,7 @@ pub(crate) mod tests {
                     while Arc::ptr_eq(&engine.lock().drives[0].index, &excluded) {
                         std::thread::yield_now();
                     }
-                    assert!(engine.undo_exclusion().unwrap());
+                    assert!(undo(&engine));
                 });
                 let index = Some((*started.index).clone());
                 succeed(&engine, &rules, &started, index, position(20), None, false);
@@ -993,7 +994,7 @@ pub(crate) mod tests {
         rig.engine.exclude(&exclusion).unwrap();
         rig.put("b-1.bak");
         rig.update_on_time();
-        assert!(rig.engine.undo_exclusion().unwrap());
+        assert!(undo(&rig.engine));
         let drive = rig.engine.lock().drives[0].clone();
         assert!(drive.wants_full && drive.due);
         rig.update();
@@ -1011,7 +1012,7 @@ pub(crate) mod tests {
         rig.put("b-1.bak");
         rig.engine.update_place(&format!("{}\\", rig.drive));
         rig.update();
-        assert!(rig.engine.undo_exclusion().unwrap());
+        assert!(undo(&rig.engine));
         let drive = rig.engine.lock().drives[0].clone();
         assert!(drive.wants_full && drive.due);
         rig.update();
@@ -1043,7 +1044,7 @@ pub(crate) mod tests {
             drive.wants_full && drive.due
         };
         let before = reserved(None);
-        engine.undo_exclusion().unwrap();
+        undo(&engine);
         let after = [reserved(None), reserved(Some(Index::default()))];
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!((before, after), (false, [true, true]));
@@ -1060,7 +1061,7 @@ pub(crate) mod tests {
             (drive.wants_full, drive.due) = (false, false);
             drive.clone()
         };
-        assert!(engine.undo_exclusion().unwrap());
+        assert!(undo(&engine));
         let position = Position::default();
         succeed(&engine, &rules, &started, None, position, None, false);
         let found = engine.search("bak", 10).len();
@@ -1086,7 +1087,7 @@ pub(crate) mod tests {
             let [from, to] = [old, kept].map(|name| format!("X:\\{name}"));
             engine.change(&Change::Removed(to.clone()), Instant::now());
             engine.change(&Change::Renamed { from, to }, Instant::now());
-            assert!(engine.undo_exclusion().unwrap());
+            assert!(undo(&engine));
             let position = Position::default();
             succeed(&engine, &rules, &started, None, position, None, false);
             let found = engine.search("report", 10);
@@ -1350,7 +1351,7 @@ pub(crate) mod tests {
         };
         rig.engine.lock().drives[0].due = false;
         exclude();
-        assert!(rig.engine.undo_exclusion().unwrap());
+        assert!(undo(&rig.engine));
         assert_eq!(due(), (false, false));
 
         exclude();
@@ -1361,7 +1362,7 @@ pub(crate) mod tests {
         let (rules, drive) = (&batch.rules, &batch.drives[0]);
         let read = Some(Instant::now());
         succeed(&rig.engine, rules, drive, None, position, read, false);
-        assert!(rig.engine.undo_exclusion().unwrap());
+        assert!(undo(&rig.engine));
         assert_eq!(due(), (true, false));
         reflect(Reflect::Detect);
         rig.update();

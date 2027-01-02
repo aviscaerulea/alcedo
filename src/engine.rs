@@ -395,13 +395,14 @@ impl Engine {
 
     /// 直前の除外の取り消し。
     ///
-    /// 取り消せるものがなければ何もせず、`false` を返す。
+    /// 取り消せるものがなければ何もせず、`None` を返す。
     /// 設定の保存に失敗した場合は、もう一度取り消せる。
-    /// 除外の追加より後にあった削除と改名は、戻した索引にも反映する。
-    pub fn undo_exclusion(&self) -> io::Result<bool> {
+    /// 除外の追加より後にあった削除と改名のうち、戻した索引に入っていないものを、古い順に返す。
+    /// その反映は、件数に比例して時間がかかるため含めず、呼び出し元が `change` で行う。
+    pub fn undo_exclusion(&self) -> io::Result<Option<Vec<(Change, Instant)>>> {
         let mut state = self.lock();
         let Some(rules) = state.undo.as_ref().map(|undo| undo.rules.clone()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let settings = Settings {
             rules,
@@ -452,11 +453,7 @@ impl Engine {
             }
         }
         self.wake.notify_all();
-        drop(state);
-        for (change, at) in &missed {
-            self.edit(change, *at);
-        }
-        Ok(true)
+        Ok(Some(missed))
     }
 
     /// 取り消せる除外があるかの判定。
@@ -988,9 +985,18 @@ pub(crate) fn now() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::index::{Builder, Item};
+
+    /// 直前の除外の取り消しと、戻した索引への削除と改名の反映。
+    pub(crate) fn undo(engine: &Engine) -> bool {
+        let missed = engine.undo_exclusion().unwrap();
+        for (change, at) in missed.iter().flatten() {
+            engine.change(change, *at);
+        }
+        missed.is_some()
+    }
 
     struct Place(PathBuf);
 
@@ -1179,7 +1185,7 @@ mod tests {
                 .folder_names,
             ["LOG"]
         );
-        assert!(engine.undo_exclusion().unwrap());
+        assert!(undo(&engine));
         assert_eq!(names(&engine, "bak").len(), 3);
         assert!(
             Engine::open(&place.0)
@@ -1189,7 +1195,7 @@ mod tests {
                 .folder_names
                 .is_empty()
         );
-        assert!(!engine.undo_exclusion().unwrap());
+        assert!(!undo(&engine));
     }
 
     #[test]
@@ -1347,7 +1353,7 @@ mod tests {
                 folder: false,
             })
             .unwrap();
-        assert!(engine.undo_exclusion().unwrap());
+        assert!(undo(&engine));
         assert_eq!(names(&engine, "report")[0], "old-report.txt");
     }
 
@@ -1397,7 +1403,7 @@ mod tests {
         assert!(engine.undo_exclusion().is_err());
         assert!(engine.can_undo() && names(&engine, "bak").is_empty());
         std::fs::remove_dir(&blocker).unwrap();
-        assert!(engine.undo_exclusion().unwrap());
+        assert!(undo(&engine));
         assert_eq!(names(&engine, "bak").len(), 3);
     }
 
@@ -1418,7 +1424,7 @@ mod tests {
         engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
         engine.commit("D:", index, true, &rules, |_, _| ());
         assert!(names(&engine, "bak").is_empty());
-        assert!(engine.undo_exclusion().unwrap());
+        assert!(undo(&engine));
         assert!(engine.lock().drives[0].wants_full);
     }
 
@@ -1438,7 +1444,7 @@ mod tests {
         engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
         engine.commit("D:", index, true, &rules, |_, _| ());
         engine.lock().drives[0].position.next = 20;
-        assert!(engine.undo_exclusion().unwrap());
+        assert!(undo(&engine));
         assert_eq!(names(&engine, "bak").len(), 3);
         let state = engine.lock();
         let drive = &state.drives[0];
@@ -1462,7 +1468,7 @@ mod tests {
         engine.exclude(&Exclusion::Extension("bak".into())).unwrap();
         engine.change(&removed("D:\\c.bak"), Instant::now());
         engine.change(&renamed("D:\\log\\a.bak", "D:\\log\\d.bak"), Instant::now());
-        assert!(engine.undo_exclusion().unwrap());
+        assert!(undo(&engine));
         let mut found = names(&engine, "bak");
         found.sort();
         assert_eq!(found, ["b.bak", "d.bak"]);

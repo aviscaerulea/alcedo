@@ -1347,9 +1347,11 @@ impl Bar {
             return;
         };
         match self.engine.undo_exclusion() {
-            Ok(undone) => {
-                if undone {
+            Ok(missed) => {
+                if let Some(missed) = missed {
                     settings::exclusion_removed(&exclusion);
+                    self.changes.borrow_mut().splice(..0, missed);
+                    self.use_changes();
                 }
                 self.note.replace(None);
                 self.search();
