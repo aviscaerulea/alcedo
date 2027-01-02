@@ -21,6 +21,9 @@ struct Opened {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct History {
     opened: Vec<Opened>,
+    /// 保存先に、読めなかったファイルが残っているかどうか。
+    #[serde(skip)]
+    is_unread: bool,
 }
 
 impl History {
@@ -28,14 +31,26 @@ impl History {
     ///
     /// ファイルがないか、読めない場合は空の履歴を返す。
     pub fn load(path: &Path) -> Self {
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|t| toml::from_str(&t).ok())
-            .unwrap_or_default()
+        let text = match fs::read_to_string(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return History::default(),
+            text => text,
+        };
+        let history = text.and_then(|text| toml::from_str(&text).map_err(io::Error::other));
+        history.unwrap_or_else(|_| History {
+            is_unread: true,
+            ..History::default()
+        })
     }
 
     /// 履歴の保存。
-    pub fn save(&self, path: &Path) -> io::Result<()> {
+    ///
+    /// 読み込みで読めなかったファイルは、拡張子を `bad.toml` に変えて残す。
+    /// 残せない場合は、保存せずにエラーを返す。
+    pub fn save(&mut self, path: &Path) -> io::Result<()> {
+        if self.is_unread && path.try_exists()? {
+            fs::rename(path, path.with_extension("bad.toml"))?;
+        }
+        self.is_unread = false;
         let working = path.with_extension("new");
         let mut file = File::create(&working)?;
         file.write_all(toml::to_string(self).map_err(io::Error::other)?.as_bytes())?;
@@ -131,5 +146,27 @@ mod tests {
         assert_eq!(History::load(&path), history);
         fs::remove_file(&path).unwrap();
         assert_eq!(History::load(&path), History::default());
+    }
+
+    #[test]
+    fn fnd_14_a_broken_history_is_kept_under_another_name() {
+        let folder = std::env::temp_dir().join(format!("alcedo-broken-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (path, kept) = (folder.join("history.toml"), folder.join("history.bad.toml"));
+        fs::write(&path, "[[opened]]\npath = ").unwrap();
+        let mut history = History::load(&path);
+        history.record("C:\\a.txt", START);
+
+        fs::create_dir(&kept).unwrap();
+        assert!(history.save(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[[opened]]\npath = ");
+
+        fs::remove_dir(&kept).unwrap();
+        history.save(&path).unwrap();
+        history.save(&path).unwrap();
+        let (left, loaded) = (fs::read_to_string(&kept), History::load(&path));
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(left.unwrap(), "[[opened]]\npath = ");
+        assert_eq!(loaded.ranked(START), ["C:\\a.txt"]);
     }
 }
