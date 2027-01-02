@@ -4,7 +4,7 @@ version: '3'
 
 tasks:
   default:
-    desc: すべてのテストに通ったリリースビルドを作る
+    desc: 単体テスト、導入のテスト、画面テストに通ったリリースビルドを作る
     cmds:
       - task: test-all
 
