@@ -14,6 +14,7 @@ use alcedo::settings::{
     LONGEST_INTERVAL, MOST_ROWS, Monitor, Reflect, SHORTEST_INTERVAL, Settings, WIDEST_GAP,
 };
 use std::cell::{Cell, RefCell};
+use std::io;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 use windows::Win32::Foundation::*;
@@ -743,18 +744,14 @@ impl Form {
         };
         self.write_rules(&mut settings.rules);
         let start = self.send(STARTUP, BM_GETCHECK, 0, 0) == 1;
-        let saved = self.bar.engine().apply(settings);
-        let saved = saved.and_then(|()| {
+        let saved = self.bar.engine().apply(settings).map(|()| {
             if start == startup::is_enabled(self.bar.name()) {
                 Ok(())
             } else {
                 startup::set(self.bar.name(), start)
             }
         });
-        match saved {
-            Ok(()) => self.set_text(MESSAGE, "保存しました。"),
-            Err(e) => self.set_text(MESSAGE, &format!("保存できません：{e}")),
-        }
+        self.set_text(MESSAGE, &saved_text(saved));
         self.bar.use_hotkey(self.bar.engine().settings().hotkey);
         // SAFETY: 引数を取らず、フォーカスのある部品を返すだけである。
         if unsafe { GetFocus() } == self.control(HOTKEY) {
@@ -1140,6 +1137,17 @@ fn full_path(text: &str) -> Option<String> {
     })
 }
 
+/// 保存の結果を示す文。
+///
+/// `saved` の内側は、保存した後の、自動起動の変更の結果とする。
+fn saved_text(saved: io::Result<io::Result<()>>) -> String {
+    match saved {
+        Ok(Ok(())) => "保存しました。".to_owned(),
+        Ok(Err(e)) => format!("設定は保存しましたが、自動起動は変更できません：{e}"),
+        Err(e) => format!("保存できません：{e}"),
+    }
+}
+
 /// 1 つのドライブの状態を示す文。
 fn status_line(status: &Status) -> String {
     let count = grouped(status.count);
@@ -1375,6 +1383,17 @@ mod tests {
         assert_eq!(
             [0, 999, 1000, 1234567].map(grouped),
             ["0", "999", "1,000", "1,234,567"]
+        );
+    }
+
+    #[test]
+    fn set_18_a_failed_startup_change_is_not_a_failed_save() {
+        let refused = || io::Error::other("理由");
+        assert_eq!(saved_text(Ok(Ok(()))), "保存しました。");
+        assert_eq!(saved_text(Err(refused())), "保存できません：理由");
+        assert_eq!(
+            saved_text(Ok(Err(refused()))),
+            "設定は保存しましたが、自動起動は変更できません：理由"
         );
     }
 
