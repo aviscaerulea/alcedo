@@ -103,6 +103,12 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, String> {
     if text.trim().is_empty() {
         return Err("探す語を付けてください。".to_owned());
     }
+    if text.len() > remote::LONGEST_TEXT as usize {
+        return Err(
+            "探す語が長すぎます。全体で 4096 バイト（日本語で約 1300 字）までにしてください。"
+                .to_owned(),
+        );
+    }
     if let Some(condition) = Input::new(&text).conditions.first() {
         return Err(format!(
             "「?{condition}」は使えません。「?」で始まる語は、コマンドでは指定できません。"
@@ -150,6 +156,15 @@ mod tests {
         for arguments in [&["見積", "?契約"][..], &["？契約"], &["--", "?\"契約 前\""]] {
             assert!(parsed(arguments).is_err(), "{arguments:?}");
         }
+    }
+
+    #[test]
+    fn cli_6_rejects_too_long_text() {
+        let longest = "あ".repeat(1365) + "a";
+        assert_eq!(longest.len(), 4096);
+        assert!(parsed(&[&longest]).is_ok());
+        assert!(parsed(&[&longest, "-b"]).is_err());
+        assert!(parsed(&[&"あ".repeat(1366)]).is_err());
     }
 
     #[test]

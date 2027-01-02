@@ -312,6 +312,7 @@ Google ドライブは、ドライブ文字でなくボリュームの名前か�
   - frontmatter の `metadata` に、版（`version`）と、内容のハッシュ値（`hash`）を入れる
   - ハッシュ値は、版とハッシュ値の行を除いた内容の SHA-256 とし、版だけが変わっても同じ値になる
 - CLI-5：`?` で始まるまとまり（FND-12）を渡した場合、`alcedo-cli` は検索せずに、CLI-3 と同じく終わる
+- CLI-6：語を空白でつないだ全体が UTF-8 で 4096 バイトを超える場合、`alcedo-cli` は検索せずに、CLI-3 と同じく終わる
 
 `alcedo-cli --version` は版を、`alcedo-cli --help` は使い方を表示する。
 

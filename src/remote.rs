@@ -19,7 +19,9 @@ use windows::core::HSTRING;
 /// 1 回の検索で受け取れる最大の件数。
 pub const LARGEST_LIMIT: u32 = 10_000;
 
-const LONGEST_TEXT: u32 = 4096;
+/// 検索文の最大の長さ（UTF-8 のバイト数）。
+pub const LONGEST_TEXT: u32 = 4096;
+
 const BUFFER: u32 = 1 << 16;
 const LONGEST_CATCH_UP: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
@@ -85,7 +87,10 @@ fn connect(pipe: &File) -> bool {
 /// 1 つの接続への応答。
 fn answer(mut client: File, engine: &Engine) -> io::Result<()> {
     let limit = read_number(&mut client)?.min(LARGEST_LIMIT);
-    let length = read_number(&mut client)?.min(LONGEST_TEXT);
+    let length = read_number(&mut client)?;
+    if length > LONGEST_TEXT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let mut text = vec![0; length as usize];
     client.read_exact(&mut text)?;
     engine.catch_up_within(LONGEST_CATCH_UP);
@@ -111,14 +116,13 @@ fn read_number(from: &mut File) -> io::Result<u32> {
 /// 動いている alcedo での検索。
 ///
 /// フルパスを良く合う順に返し、フォルダーの末尾には `\` を付ける。アプリは含めない。
-/// alcedo が動いていない場合は `NotFound` のエラーを返す。
+/// alcedo が動いていない場合は `NotFound` のエラーを、`text` が `LONGEST_TEXT` を超える場合もエラーを返す。
 pub fn search(name: &str, text: &str, limit: u32) -> io::Result<Vec<String>> {
-    let text = &text.as_bytes()[..text.floor_char_boundary(LONGEST_TEXT as usize)];
     let mut pipe = open(&pipe_name(name))?;
     let mut request = Vec::new();
     request.extend(limit.to_le_bytes());
     request.extend((text.len() as u32).to_le_bytes());
-    request.extend(text);
+    request.extend(text.as_bytes());
     pipe.write_all(&request)?;
     let mut reply = vec![0; read_number(&mut pipe)? as usize];
     pipe.read_exact(&mut reply)?;
@@ -169,6 +173,9 @@ mod tests {
         let all = search(&name, "資料", 10).unwrap();
         let few = search(&name, "シリョウ 資料", 10).unwrap();
         let one = search(&name, "資料", 1).unwrap();
+        let longest = format!("見積{}", " ".repeat(LONGEST_TEXT as usize - 6));
+        let at_limit = search(&name, &longest, 10).unwrap();
+        let over_limit = search(&name, &format!("{longest} "), 10);
         let clients: Vec<_> = (0..8)
             .map(|_| {
                 let name = name.clone();
@@ -184,6 +191,8 @@ mod tests {
         assert!(all.contains(&"X:\\資料\\見積.txt".to_owned()));
         assert!(few.is_empty());
         assert_eq!(one, ["X:\\資料\\"]);
+        assert_eq!(at_limit, ["X:\\資料\\見積.txt"]);
+        assert!(over_limit.is_err(), "CLI-6: {over_limit:?}");
         assert_eq!(counts, [1; 8]);
     }
 }
