@@ -903,6 +903,33 @@ def scene_stay():
     assert not app.visible(), "CLS-2: 操作から 10 秒を過ぎた切り替えで閉じない"
 
 
+def scene_misread():
+    """ACT-9：Windows が別のものと取り違える名前の、開く操作、表示、削除"""
+    script = 'CreateObject("Scripting.FileSystemObject").CreateTextFile(WScript.ScriptFullName & ".opened").Close'
+    put("alcedomark-a.vbs", "alcedomark-b.vbs", "資料/alcedomark-c.vbs", text=script)
+    whole = lambda name: f"\\\\?\\{FILES}\\{name}"
+    os.mkdir(whole("資料."))
+    for name in ["alcedomark-a.vbs.", "alcedomark-b.vbs ", "資料.\\alcedomark-c.vbs"]:
+        Path(whole(name)).write_text(script, encoding="utf-8")
+    listed = lambda: sorted(f"{folder}\\{name}" for folder, folders, names in os.walk(whole("")) for name in folders + names)
+    before = listed()
+    configure(top='close_after = "never"')
+    app = App().ready()
+    app.show()
+    for text, name in [("a.vbs.", "alcedomark-a.vbs."), ('"b.vbs "', "alcedomark-b.vbs "), ("資料. mark-c", "資料.\\alcedomark-c.vbs")]:
+        app.finds(text, [name])
+        for operation, act in [
+            ("開けません", lambda: app.key(VK_RETURN)),
+            ("表示できません", lambda: app.control(VK_RETURN)),
+            ("削除できません", lambda: app.key(0x2E, WM_SYSKEYDOWN)),
+        ]:
+            TRAY.notice = ""
+            act()
+            refused = lambda: operation in TRAY.notice and "末尾にピリオドか空白" in TRAY.notice
+            assert until(refused), f"ACT-9: {name} を断らない（{operation}）：{TRAY.notice}"
+    assert listed() == before, f"ACT-9: 別のものを操作した：{set(listed()) ^ set(before)}"
+
+
 def scene_rename():
     """ACT-4：名前の入力中の、一覧のスクロールと別の行のクリック"""
     names = [f"alcedomark-{at:02}.txt" for at in range(30)]

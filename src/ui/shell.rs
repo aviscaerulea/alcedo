@@ -102,17 +102,37 @@ fn text(value: PWSTR) -> String {
     }
 }
 
+/// シェルに渡す名前。取り違えのおそれがあるときは、理由を返す。
+fn shell_name(found: &Found) -> io::Result<String> {
+    match found {
+        Found::App(app) => Ok(format!(r"shell:AppsFolder\{}", app.id)),
+        Found::File { path, .. } => shell_path(path).map(str::to_owned),
+    }
+}
+
+/// シェルに渡すパス。取り違えのおそれがあるときは、理由を返す。
+fn shell_path(path: &str) -> io::Result<&str> {
+    if has_trimmed_name(path) {
+        return Err(io::Error::other(
+            "名前かフォルダー名の末尾にピリオドか空白があり、Windows が別のものと取り違えるおそれがあります。",
+        ));
+    }
+    Ok(path)
+}
+
+/// 通常のパスとして渡すと、Windows が末尾のピリオドか空白を落とす名前を含むかの判定。
+fn has_trimmed_name(path: &str) -> bool {
+    path.split('\\').any(|name| name.ends_with(['.', ' ']))
+}
+
 /// 見つかったものを開く処理。
 ///
 /// 管理者権限の確認などを利用者が取り消したときは `false` を返す。
 pub fn open(found: &Found) -> io::Result<bool> {
-    let (name, is_done) = match found {
-        Found::App(app) => {
-            let name = format!(r"shell:AppsFolder\{}", app.id);
-            let is_done = open_name(&name)?;
-            (name, is_done)
-        }
-        Found::File { path, folder } => (path.clone(), open_file(path, *folder)?),
+    let name = shell_name(found)?;
+    let is_done = match found {
+        Found::App(_) => open_name(&name)?,
+        Found::File { folder, .. } => open_file(&name, *folder)?,
     };
     // リンク先のないショートカットでも、Windows は利用者の取り消しと同じエラーを返す。
     if !is_done && let Some(target) = lost_target(&name) {
@@ -183,7 +203,7 @@ fn execute(mut info: SHELLEXECUTEINFOW) -> io::Result<bool> {
 ///
 /// フォルダーの表示を引き受けているアプリ（Directory Opus など）が開く。
 pub fn reveal(path: &str) -> io::Result<()> {
-    let id = ItemId::parse(path)?;
+    let id = ItemId::parse(shell_path(path)?)?;
     // SAFETY: `id` は呼び出しの間有効である。
     unsafe { SHOpenFolderAndSelectItems(id.0, None, 0) }.map_err(io::Error::other)
 }
@@ -295,10 +315,9 @@ pub fn launch_indexer(task: &str) -> io::Result<()> {
 /// 同じ名前のものが既にある場合は、上書きせずにエラーを返す。
 pub fn rename(from: &str, to: &str) -> Result<()> {
     // 通常のパスでは、Windows が名前の末尾のピリオドと空白を落とし、別の項目を指す。
-    let is_literal = [from, to].iter().any(|p| {
-        p.encode_utf16().count() >= MAX_PATH as usize
-            || p.split('\\').any(|name| name.ends_with(['.', ' ']))
-    });
+    let is_literal = [from, to]
+        .iter()
+        .any(|p| p.encode_utf16().count() >= MAX_PATH as usize || has_trimmed_name(p));
     let full = |path: &str| {
         HSTRING::from(if is_literal {
             format!(r"\\?\{path}")
@@ -314,7 +333,12 @@ pub fn rename(from: &str, to: &str) -> Result<()> {
 ///
 /// ごみ箱に入らないものは、完全に消してよいかを Windows が利用者に尋ねる。
 /// 利用者が取り消したときは `false` を返す。
-pub fn delete(owner: HWND, path: &str) -> Result<bool> {
+pub fn delete(owner: HWND, path: &str) -> io::Result<bool> {
+    recycle(owner, shell_path(path)?).map_err(io::Error::other)
+}
+
+/// シェルでの、ごみ箱への移動。利用者が取り消したときは `false` を返す。
+fn recycle(owner: HWND, path: &str) -> Result<bool> {
     // SAFETY: 受け取った COM オブジェクトを、このスレッドの中だけで使う。
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
@@ -335,7 +359,7 @@ pub fn delete(owner: HWND, path: &str) -> Result<bool> {
 pub struct SystemMenu {
     owner: HWND,
     menu: HMENU,
-    target: String,
+    found: Found,
     context: RefCell<Option<IContextMenu>>,
 }
 
@@ -348,10 +372,7 @@ impl SystemMenu {
             owner,
             // SAFETY: 作ったメニューは `Drop` で破棄する。
             menu: unsafe { CreatePopupMenu() }?,
-            target: match found {
-                Found::App(app) => format!(r"shell:AppsFolder\{}", app.id),
-                Found::File { path, .. } => path.clone(),
-            },
+            found: found.clone(),
             context: RefCell::default(),
         })
     }
@@ -399,7 +420,7 @@ impl SystemMenu {
 
     /// 中身の読み込み。
     fn fill(&self) -> io::Result<()> {
-        let id = ItemId::parse(&self.target)?;
+        let id = ItemId::parse(&shell_name(&self.found)?)?;
         // SAFETY: 識別子は呼び出しの間有効で、COM オブジェクトはこのスレッドの中だけで使う。
         unsafe {
             let mut child = std::ptr::null_mut();
@@ -544,6 +565,53 @@ mod tests {
         fs::remove_dir_all(&top).unwrap();
         assert_eq!((good, plain), (None, None));
         assert!(lost.is_some_and(|path| path.ends_with("none.txt")));
+    }
+
+    #[test]
+    fn act_9_refuses_a_path_the_shell_reads_as_another() {
+        for path in [
+            "C:\\資料.",
+            "C:\\資料 ",
+            "C:\\資料.\\a.txt",
+            "C:\\資料 \\a.txt",
+            "C:\\a.txt.",
+            "C:\\a...",
+        ] {
+            let file = Found::File {
+                path: path.into(),
+                folder: false,
+            };
+            assert!(shell_path(path).is_err(), "{path}");
+            assert!(shell_name(&file).is_err(), "{path}");
+        }
+        for path in [
+            "C:\\",
+            "C:\\.資料\\a.b.txt",
+            "C:\\ 資料\\a b",
+            "C:\\資料\u{3000}",
+            "C:\\資料。",
+        ] {
+            assert_eq!(shell_path(path).unwrap(), path);
+        }
+        let app = Found::App(App {
+            name: "例".into(),
+            id: "Example.".into(),
+        });
+        assert_eq!(shell_name(&app).unwrap(), "shell:AppsFolder\\Example.");
+    }
+
+    #[test]
+    fn act_9_the_system_menu_never_shows_the_items_of_another() {
+        initialize();
+        let top = std::env::temp_dir().join(format!("alcedo-menu-{}", std::process::id()));
+        fs::create_dir_all(top.join("資料")).unwrap();
+        let found = Found::File {
+            path: top.join("資料.").to_str().unwrap().to_owned(),
+            folder: true,
+        };
+        let filled = SystemMenu::new(HWND::default(), &found).unwrap().fill();
+        fs::remove_dir_all(&top).unwrap();
+        assert!(filled.is_err());
     }
 
     #[test]
