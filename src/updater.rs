@@ -430,6 +430,7 @@ impl Listing {
 /// 反映済みの変更を二重に反映すると、削除の後に同じ名前へ改名したものが消えるため、反映し直さない。
 /// `None` で、途中に新しい更新の依頼（場所 1 つだけのものを除く）が入っていた場合は、全件の読み直しの予約を残す。
 /// `read` は、その時刻より前の変更をすべて読んだことを表し、すべては読んでいなければ `None` とする。
+/// 前に索引を保存できなかった場合は、`save` にかかわらず保存する。
 fn succeed(
     engine: &Engine,
     rules: &Rules,
@@ -460,15 +461,13 @@ fn succeed(
     }
     let saved = {
         let state = engine.lock();
-        let is_current = save && state.settings.rules == *rules;
+        let is_current = state.settings.rules == *rules;
         let mut drives = state.drives.iter();
         let after = drives.find(|d| is_current && d.name == *name && !d.wants_full);
-        after.cloned()
+        after.filter(|d| save || d.unsaved.is_some()).cloned()
     };
-    if let Some(drive) = saved
-        && let Err(error) = engine.save_drive(rules, &drive)
-    {
-        fail(engine, name, &error);
+    if let Some(drive) = saved {
+        let _ = engine.save_drive(rules, &drive);
     }
 }
 
@@ -1308,6 +1307,33 @@ pub(crate) mod tests {
         assert!(Arc::ptr_eq(&drive.index, &index) && !drive.wants_full);
         assert!(drive.error.is_some());
         assert_eq!(*rig.changed.lock().unwrap(), [false]);
+    }
+
+    #[test]
+    fn idx_19_a_failed_save_keeps_detecting_and_is_tried_again() {
+        let rig = Detecting::new("unsaved", &["対象/alcedo-a.txt"]);
+        let blocker = format!("data/index-{}.new", &rig.place.drive[..1]);
+        let blocker = rig.place.path(&blocker);
+        fs::create_dir(&blocker).unwrap();
+        let started = rig.engine.lock().drives[0].clone();
+        let (rules, position) = (&rig.place.rules, rig.place.position);
+        let index = Some(rig.place.index.clone());
+        succeed(&rig.engine, rules, &started, index, position, None, true);
+        let shown = || rig.engine.status()[0].error.clone();
+        assert!(shown().is_some());
+
+        rig.put("alcedo-b.txt");
+        rig.engine.set_shown(true);
+        rig.update();
+        assert!(rig.found("alcedo-b") && shown().is_some());
+        assert!(rig.left(Some(PACE)) <= PACE);
+
+        fs::remove_dir(&blocker).unwrap();
+        rig.engine.set_shown(true);
+        rig.update();
+        assert_eq!(shown(), None);
+        let again = Engine::open(&rig.place.path("data")).unwrap();
+        assert!(!again.search("alcedo-b", 10).is_empty());
     }
 
     #[test]

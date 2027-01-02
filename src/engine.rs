@@ -85,7 +85,7 @@ pub struct Status {
     pub count: usize,
     /// 最後に更新した日時（1970 年からの秒数、まだなら 0）。
     pub updated: u64,
-    /// 最後の更新が失敗したときの理由。
+    /// 最後の更新か、最後の索引の保存が失敗したときの理由。
     pub error: Option<String>,
 }
 
@@ -97,6 +97,8 @@ pub(crate) struct Drive {
     pub(crate) position: Position,
     pub(crate) updated: u64,
     pub(crate) error: Option<String>,
+    /// 索引を保存できていないときの理由。
+    pub(crate) unsaved: Option<String>,
     pub(crate) wants_full: bool,
     pub(crate) due: bool,
     pub(crate) places: Vec<String>,
@@ -674,7 +676,7 @@ impl Engine {
                 drive: d.name.clone(),
                 count: d.index.len(),
                 updated: d.updated,
-                error: d.error.clone(),
+                error: d.error.clone().or_else(|| d.unsaved.clone()),
             })
             .collect()
     }
@@ -699,18 +701,24 @@ impl Engine {
         Ok(())
     }
 
-    /// 1 つのドライブの索引の保存。
+    /// 1 つのドライブの索引の保存と、その成否の記録。
     ///
     /// 終了時の保存と更新の後の保存は同じ作業用のファイルを使うため、1 つずつ行う。
     pub(crate) fn save_drive(&self, rules: &Rules, drive: &Drive) -> io::Result<()> {
         let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
-        store::save(
+        let saved = store::save(
             &index_path(&self.folder, &drive.name),
             rules,
             &drive.index,
             drive.position,
             drive.updated,
-        )
+        );
+        let mut state = self.lock();
+        if let Some(drive) = state.drives.iter_mut().find(|d| d.name == drive.name) {
+            let error = saved.as_ref().err();
+            drive.unsaved = error.map(|error| format!("索引を保存できません：{error}"));
+        }
+        saved
     }
 
     /// 更新した索引の取り込み。
@@ -830,6 +838,7 @@ impl Drive {
             position: saved.position,
             updated: saved.updated,
             error: None,
+            unsaved: None,
             opened: Vec::new(),
         };
         drive.set_index(saved.index, history);
