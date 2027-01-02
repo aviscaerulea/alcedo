@@ -205,7 +205,7 @@ impl Default for Settings {
         let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect();
         Settings {
             rules: Rules {
-                roots: list(&["C:\\", "D:\\", "G:\\マイドライブ"]),
+                roots: list(&["C:\\", "D:\\"]),
                 folder_names: list(&[
                     "node_modules",
                     "bower_components",
@@ -311,7 +311,6 @@ impl Settings {
     pub fn initial(google: Option<&str>, home: Option<&str>) -> Self {
         let mut settings = Settings::default();
         if let Some(drive) = google {
-            settings.rules.roots.pop();
             settings.rules.roots.push(format!("{drive}\\{MY_DRIVE}"));
         }
         if let Some(home) = home {
@@ -411,7 +410,7 @@ mod tests {
     fn ggl_5_starts_with_the_mounted_google_drive() {
         let roots = |google| Settings::initial(google, None).rules.roots;
         assert_eq!(roots(Some("H:")), ["C:\\", "D:\\", "H:\\マイドライブ"]);
-        assert_eq!(roots(None), ["C:\\", "D:\\", "G:\\マイドライブ"]);
+        assert_eq!(roots(None), ["C:\\", "D:\\"]);
     }
 
     #[test]

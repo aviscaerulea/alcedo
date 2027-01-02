@@ -267,7 +267,7 @@ Google ドライブは、ドライブ文字でなくボリュームの名前か�
 
 | 項目 | 初期値 |
 | --- | --- |
-| 検索する場所 | `C:\`、`D:\`、Google ドライブのマイドライブ |
+| 検索する場所 | `C:\`、`D:\`、Google ドライブのマイドライブ（見つけたとき） |
 | 除外するフォルダー名（全般） | `.git`、`.svn`、`$RECYCLE.BIN`、`System Volume Information`、`AppData`、`target`、`out`、`dist`、`obj` |
 | 除外するフォルダー名（JavaScript） | `node_modules`、`bower_components`、`.pnpm-store`、`.next`、`.nuxt`、`.svelte-kit`、`.parcel-cache`、`.turbo` |
 | 除外するフォルダー名（Python、uv） | `__pycache__`、`.venv`、`venv`、`site-packages`、`.eggs`、`.tox`、`.nox`、`.mypy_cache`、`.pytest_cache`、`.ruff_cache`、`.ipynb_checkpoints` |
