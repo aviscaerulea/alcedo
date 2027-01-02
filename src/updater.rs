@@ -517,7 +517,7 @@ pub(crate) mod tests {
     use crate::index::Item;
     use crate::journal::tests::{Place, place};
     use crate::protocol::{read_requests, write_end, write_file, write_reply};
-    use crate::settings::Settings;
+    use crate::settings::{Reflect, Settings};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -1333,6 +1333,39 @@ pub(crate) mod tests {
         assert!(Arc::ptr_eq(&drive.index, &index) && !drive.wants_full);
         assert!(drive.error.is_some());
         assert_eq!(*rig.changed.lock().unwrap(), [false]);
+    }
+
+    #[test]
+    fn exc_12_an_undo_on_the_interval_updates_what_an_update_passed_over() {
+        let rig = Detecting::new("interval-undo", &["対象/alcedo-a.bak"]);
+        let reflect = |way| rig.engine.lock().settings.reflect = way;
+        reflect(Reflect::Interval);
+        let exclude = || {
+            let exclusion = Exclusion::Extension("bak".into());
+            rig.engine.exclude(&exclusion).unwrap();
+        };
+        let due = || {
+            let drive = &rig.engine.lock().drives[0];
+            (drive.due, drive.wants_full)
+        };
+        rig.engine.lock().drives[0].due = false;
+        exclude();
+        assert!(rig.engine.undo_exclusion().unwrap());
+        assert_eq!(due(), (false, false));
+
+        exclude();
+        rig.engine.lock().drives[0].due = true;
+        let batch = wait_for_due(&rig.engine, true);
+        fs::remove_file(rig.place.path("対象/alcedo-a.bak")).unwrap();
+        let position = Journal::open(&rig.place.drive).unwrap().end();
+        let (rules, drive) = (&batch.rules, &batch.drives[0]);
+        let read = Some(Instant::now());
+        succeed(&rig.engine, rules, drive, None, position, read, false);
+        assert!(rig.engine.undo_exclusion().unwrap());
+        assert_eq!(due(), (true, false));
+        reflect(Reflect::Detect);
+        rig.update();
+        assert!(!rig.found("alcedo-a"));
     }
 
     #[test]
