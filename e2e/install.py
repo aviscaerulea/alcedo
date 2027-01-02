@@ -11,6 +11,7 @@
 # 例外として、昇格のコマンドは、昇格の指定を外して実物の PowerShell で確かめる。
 # 起動のコマンドは、画面を出さない偽の本体を、実物のエクスプローラーから起動して確かめる。
 # Windows のエラーの文の読み取りは、ないタスクを実物の schtasks に問い合わせて確かめる（読み取りのみ）。
+# タスクの持ち主の判定は、Windows が標準で持つタスクを実物のタスク スケジューラに問い合わせて確かめる（読み取りのみ）。
 #
 # 引数: なし
 # ==================================================
@@ -38,6 +39,7 @@ SETTINGS = root / "local" / "rapiq" / "settings.toml"
 HOLD = [sys.executable, "-c", "input(1)"]
 
 tasks = set()
+others = set()
 calls = []
 broken = []
 start = subprocess.Popen
@@ -135,6 +137,28 @@ def check_launch():
     if (mark := report.read_text(encoding="utf-8")) != "なし":
         sys.exit(f"NG INS-11：導入スクリプトが本体を直接起動した：{mark}")
     print("OK INS-11：エクスプローラーからの本体の起動")
+
+
+def check_owners():
+    """実物のタスクの持ち主の判定の検査"""
+    windows = r"Microsoft\Windows"
+    readable, hidden = rf"{windows}\WindowsUpdate\Scheduled Start", rf"{windows}\UpdateOrchestrator\Schedule Work"
+    found = target.others_tasks(readable, hidden, f"alcedo-none-{os.getpid()}")
+    if found != [readable, hidden]:
+        sys.exit(f"NG INS-12：別の利用者のタスクの判定：{found}")
+    print("OK INS-12：読めるタスク、読めないタスク、ないタスクの持ち主の判定")
+
+
+def check_others(title, act):
+    """別の利用者のものがあるとき、何も変えずに断ることの検査"""
+    calls.clear()
+    reason = None
+    try:
+        act()
+    except SystemExit as stop:
+        reason = str(stop)
+    if reason is None or "別の利用者" not in reason or calls:
+        sys.exit(f"NG {title}：断り方：{reason}、{calls}")
 
 
 def copy_halfway(source, to):
@@ -240,6 +264,8 @@ except RuntimeError as e:
     if "\ufffd" in str(e):
         sys.exit(f"NG INS-9：Windows の文が文字化けする：{e}")
     print("OK INS-9：Windows のエラーの文の読み取り")
+check_owners()
+target.others_tasks = lambda *names: [name for name in names if name in others]
 subprocess.run = fake_run
 target.start = fake_start
 time.sleep = lambda seconds: sleep(seconds / 10)
@@ -294,6 +320,13 @@ try:
             sys.exit(f"NG INS-6：欠けたものの表示：{stop}、{calls}")
     check("INS-6：プログラムが欠けている", {"rapiq"}, {"rapiq"}, {"rapiq"}, True)
     (BUILT / "none").rename(BUILT / "alcedo-indexer.exe")
+
+    for name in ("alcedo", "rapiq"):
+        others.add(name)
+        check_others(f"INS-12：別の利用者の {name} がある導入", lambda: target.install(BUILT))
+        check_others(f"INS-12：別の利用者の {name} がある取り外し", target.uninstall)
+        check(f"INS-12：別の利用者の {name}", {"rapiq"}, {"rapiq"}, {"rapiq"}, True)
+        others.clear()
 
     target.install(BUILT)
     check("INS-4：旧名からの入れ替え", new, new, new, True)

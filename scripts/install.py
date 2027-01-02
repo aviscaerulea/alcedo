@@ -55,6 +55,19 @@ TASK = """<?xml version="1.0" encoding="UTF-16"?>
   </Actions>
 </Task>
 """
+OTHERS_TASKS = r"""
+$ErrorActionPreference = 'Stop'
+$me = [Security.Principal.WindowsIdentity]::GetCurrent()
+$service = New-Object -ComObject Schedule.Service
+$service.Connect()
+foreach ($name in $env:ALCEDO_TASKS.Split('|')) {
+    try { $owner = ([xml]$service.GetFolder('\').GetTask($name).Xml).Task.Principals.Principal.UserId }
+    catch [IO.FileNotFoundException] { continue }
+    catch [UnauthorizedAccessException] { $owner = '' }
+    if ($owner -notin $me.User.Value, $me.Name) { $name }
+}
+exit 0
+"""
 
 
 def powershell(command, **variables):
@@ -64,7 +77,26 @@ def powershell(command, **variables):
     パスは引用符を含みうるため、コマンドの文字列に埋め込まず、環境変数で渡す。
     """
     environment = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
-    return subprocess.run(["powershell", "-NoProfile", "-Command", command], env=environment | variables, check=False)
+    words = ["powershell", "-NoProfile", "-Command", command]
+    return subprocess.run(words, env=environment | variables, stdout=subprocess.PIPE, encoding="oem", check=False)
+
+
+def others_tasks(*names):
+    """別の利用者が登録したタスクの名前
+
+    通常の権限では、別の利用者が登録したタスクを読めずに拒否されるため、拒否も別の利用者のものとして扱う。
+    """
+    result = powershell(OTHERS_TASKS, ALCEDO_TASKS="|".join(names))
+    if result.returncode:
+        sys.exit("索引役のタスクを登録した利用者を確かめられないため、何も変えずに終えた")
+    return result.stdout.splitlines()
+
+
+def refuse_others():
+    """別の利用者が導入したものがあるときの中止"""
+    if names := others_tasks(NAME, OLD_NAME):
+        reason = f"別の利用者が導入した {'、'.join(names)} があるため、何も変えずに終えた"
+        sys.exit(f"{reason}。1 台の PC で使えるのは 1 人だけのため、使うには、その利用者が先に取り外す必要がある")
 
 
 def elevate(action, *values):
@@ -212,6 +244,7 @@ def install(source):
     """導入と更新"""
     if missing := [program for program in programs(NAME) if not (source / program).is_file()]:
         sys.exit(f"{source} に、導入するプログラムがない：{'、'.join(missing)}")
+    refuse_others()
     is_new = not installed()
     with stopped(source / f"{NAME}.exe"):
         elevate("place", f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}", str(source))
@@ -225,6 +258,7 @@ def install(source):
 
 def uninstall():
     """取り外し"""
+    refuse_others()
     with stopped():
         elevate("clear")
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
