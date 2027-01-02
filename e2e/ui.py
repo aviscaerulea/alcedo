@@ -55,6 +55,8 @@ OTHER_INTERVAL, HOTKEY, STARTUP, MESSAGE, SAVE, BM_CLICK = 31, 32, 33, 34, 1, 0x
 UPDATE_PLACE, LOCAL_INTERVAL, COLOR, REFLECT, SEARCH_DELAY, SHOW_MARKS = 15, 30, 37, 45, 46, 47
 BAR_FONT, BAR_FONT_CHANGE, LIST_FONT, LIST_FONT_CHANGE, FONT_RESET = range(48, 53)
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+BM_GETCHECK = 0xF0
 
 user = C.WinDLL("user32", use_last_error=True)
 gdi = C.WinDLL("gdi32")
@@ -1251,6 +1253,40 @@ def scene_tray():
     assert until(lambda: TRAY.calls.count(NIM_ADD) == 2), "SET-17: 通知領域が作り直されても登録しない"
 
 
+def scene_startup():
+    """SET-19、SET-20：Windows の側で無効にした自動起動"""
+
+    def registered(path):
+        with contextlib.suppress(FileNotFoundError), winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+            return winreg.QueryValueEx(key, NAME)[0]
+
+    def block():
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, APPROVED) as key:
+            winreg.SetValueEx(key, NAME, 0, winreg.REG_BINARY, bytes([3, *[0] * 11]))
+
+    configure()
+    app = App().ready()
+    form = app.settings()
+    state = lambda: (user.SendMessageW(form.part(STARTUP), BM_GETCHECK, 0, None), "無効" in form.text(STARTUP))
+    assert state() == (0, False), f"SET-19: 登録がないのに無効と出る：{form.text(STARTUP)}"
+    form.click(STARTUP)
+    form.click(SAVE)
+    assert registered(RUN) and state() == (1, False)
+    form.close()
+
+    block()
+    form = app.settings()
+    assert state() == (0, True), f"SET-19: 無効と出ない：{form.text(STARTUP)}"
+    time.sleep(0.5)
+    shoot(form.window, "blocked")
+    form.click(SAVE)
+    assert registered(APPROVED) and state() == (0, True), "SET-20: 有効にしていないのに、無効を解除した"
+    form.click(STARTUP)
+    form.click(SAVE)
+    assert registered(APPROVED) is None and registered(RUN), "SET-20: 有効にしても、無効のまま残る"
+    assert state() == (1, False), f"SET-20: 解除した後も無効と出る：{form.text(STARTUP)}"
+
+
 def scene_hotkey():
     """SET-3、INS-3：ほかのアプリが使っているキー"""
     configure()
@@ -1294,8 +1330,9 @@ def clean(drive, name, work):
 
     ドライブ文字が `work` の下の `drive` 以外に割り当てられていれば、ほかのプログラムのものなので解除しない。
     """
-    with contextlib.suppress(FileNotFoundError), winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_SET_VALUE) as key:
-        winreg.DeleteValue(key, name)
+    for path in [RUN, APPROVED]:
+        with contextlib.suppress(FileNotFoundError), winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, name)
     with contextlib.suppress(OSError):
         if os.path.samefile(f"{drive}\\", Path(work) / "drive"):
             subprocess.run(["subst", drive, "/d"], capture_output=True)

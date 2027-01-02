@@ -4,8 +4,9 @@ use crate::ui::bar::Bar;
 use crate::ui::dress::Dress;
 use crate::ui::roots::Roots;
 use crate::ui::shell::{pick_folder, pick_font};
+use crate::ui::startup::{self, State};
 use crate::ui::theme::{Theme, font};
-use crate::ui::{google as google_form, startup, wide, window_text};
+use crate::ui::{google as google_form, wide, window_text};
 use alcedo::engine::{Exclusion, Status};
 use alcedo::google::{self, Choice};
 use alcedo::scope::Rules;
@@ -294,12 +295,7 @@ impl Form {
             );
             form.send(SHOW_MARKS, BM_SETCHECK, settings.show_marks as usize, 0);
             let _ = EnableWindow(form.control(GOOGLE), form.google.is_some());
-            form.send(
-                STARTUP,
-                BM_SETCHECK,
-                startup::is_enabled(bar.name()) as usize,
-                0,
-            );
+            form.show_startup();
             let _ = EnableWindow(form.control(BROWSE), false);
             let _ = SetWindowSubclass(form.control(HOTKEY), Some(hotkey_proc), 0, 0);
             let _ = SetWindowSubclass(form.control(ROOTS), Some(roots_proc), 0, 0);
@@ -445,6 +441,20 @@ impl Form {
         let is_used = self.chosen(REFLECT, &REFLECTS) == Reflect::Interval;
         // SAFETY: 自分のウィンドウだけを渡す。
         let _ = unsafe { EnableWindow(self.control(LOCAL_INTERVAL), is_used) };
+    }
+
+    /// 自動起動の状態の表示。
+    fn show_startup(&self) {
+        let state = startup::state(self.bar.name());
+        self.send(STARTUP, BM_SETCHECK, (state == State::On) as usize, 0);
+        self.set_text(
+            STARTUP,
+            if state == State::Blocked {
+                "Windows の起動時に開始する(&W)：Windows で無効"
+            } else {
+                "Windows の起動時に開始する(&W)"
+            },
+        );
     }
 
     /// 検索バーと一覧のフォントの表示。
@@ -745,12 +755,15 @@ impl Form {
         self.write_rules(&mut settings.rules);
         let start = self.send(STARTUP, BM_GETCHECK, 0, 0) == 1;
         let saved = self.bar.engine().apply(settings).map(|()| {
-            if start == startup::is_enabled(self.bar.name()) {
+            if start == (startup::state(self.bar.name()) == State::On) {
                 Ok(())
             } else {
                 startup::set(self.bar.name(), start)
             }
         });
+        if saved.is_ok() {
+            self.show_startup();
+        }
         self.set_text(MESSAGE, &saved_text(saved));
         self.bar.use_hotkey(self.bar.engine().settings().hotkey);
         // SAFETY: 引数を取らず、フォーカスのある部品を返すだけである。
@@ -983,16 +996,7 @@ fn parts() -> Vec<Part> {
             364,
             26,
         ),
-        (
-            button,
-            "Windows の起動時に開始する(&W)",
-            STARTUP,
-            CHECK,
-            556,
-            420,
-            364,
-            26,
-        ),
+        (button, "", STARTUP, CHECK, 556, 420, 364, 26),
         (
             button,
             "検索条件の下に「除く」を表示する(&M)",
