@@ -1043,7 +1043,10 @@ impl Bar {
         let engine = self.engine.clone();
         self.operated.set(Some(Instant::now()));
         self.run(true, move || {
-            shell::open(&found).map_err(|e| format!("「{}」を開けません：{e}", found.name()))?;
+            if !shell::open(&found).map_err(|e| format!("「{}」を開けません：{e}", found.name()))?
+            {
+                return Ok(());
+            }
             engine
                 .opened(&found)
                 .map_err(|e| format!("履歴を保存できません：{e}"))

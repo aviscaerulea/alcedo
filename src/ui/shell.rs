@@ -9,9 +9,11 @@ use std::collections::HashSet;
 use std::io;
 use std::ops::RangeInclusive;
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 use windows::Win32::Foundation::{
-    GlobalFree, HANDLE, HWND, LPARAM, LRESULT, MAX_PATH, POINT, WPARAM,
+    ERROR_CANCELLED, GlobalFree, HANDLE, HWND, LPARAM, LRESULT, MAX_PATH, POINT, PROPERTYKEY,
+    WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     DEFAULT_CHARSET, FW_NORMAL, GetDC, GetDeviceCaps, LOGFONTW, LOGPIXELSY, ReleaseDC,
@@ -34,10 +36,14 @@ use windows::Win32::UI::Controls::Dialogs::{
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HRESULT, HSTRING, Interface, PCSTR, PCWSTR, PWSTR, Result, w};
+use windows::core::{GUID, HRESULT, HSTRING, Interface, PCSTR, PCWSTR, PWSTR, Result, w};
 
 const COPYENGINE_E_USER_CANCELLED: HRESULT = HRESULT(0x8027_0000_u32 as i32);
 const CMIC_MASK_UNICODE: u32 = 0x4000;
+const SYSTEM_LINK_TARGET_PARSING_PATH: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25),
+    pid: 2,
+};
 
 /// アイコンの種類。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -97,34 +103,63 @@ fn text(value: PWSTR) -> String {
 }
 
 /// 見つかったものを開く処理。
-pub fn open(found: &Found) -> io::Result<()> {
-    match found {
-        Found::App(app) => open_name(&format!(r"shell:AppsFolder\{}", app.id)),
-        Found::File { path, folder } => {
-            let id = ItemId::parse(path)?;
-            let parent = path
-                .rsplit_once('\\')
-                .filter(|_| !folder)
-                .map(|(parent, _)| wide(&format!("{parent}\\")));
-            execute(SHELLEXECUTEINFOW {
-                fMask: SEE_MASK_IDLIST,
-                lpIDList: id.0.cast(),
-                lpDirectory: parent
-                    .as_ref()
-                    .map_or(PCWSTR::null(), |parent| PCWSTR(parent.as_ptr())),
-                ..Default::default()
-            })
+///
+/// 管理者権限の確認などを利用者が取り消したときは `false` を返す。
+pub fn open(found: &Found) -> io::Result<bool> {
+    let (name, is_done) = match found {
+        Found::App(app) => {
+            let name = format!(r"shell:AppsFolder\{}", app.id);
+            let is_done = open_name(&name)?;
+            (name, is_done)
         }
+        Found::File { path, folder } => (path.clone(), open_file(path, *folder)?),
+    };
+    // リンク先のないショートカットでも、Windows は利用者の取り消しと同じエラーを返す。
+    if !is_done && let Some(target) = lost_target(&name) {
+        return Err(io::Error::other(format!(
+            "リンク先の「{target}」が見つかりません。"
+        )));
     }
+    Ok(is_done)
+}
+
+/// ファイルかフォルダーを開く処理。取り消しを示すエラーのときは `false` を返す。
+fn open_file(path: &str, folder: bool) -> io::Result<bool> {
+    let id = ItemId::parse(path)?;
+    let parent = path
+        .rsplit_once('\\')
+        .filter(|_| !folder)
+        .map(|(parent, _)| wide(&format!("{parent}\\")));
+    execute(SHELLEXECUTEINFOW {
+        fMask: SEE_MASK_IDLIST,
+        lpIDList: id.0.cast(),
+        lpDirectory: parent
+            .as_ref()
+            .map_or(PCWSTR::null(), |parent| PCWSTR(parent.as_ptr())),
+        ..Default::default()
+    })
+}
+
+/// ショートカットの、見つからないリンク先。
+///
+/// `name` がショートカットでないときと、リンク先があるときは `None` を返す。
+fn lost_target(name: &str) -> Option<String> {
+    let id = ItemId::parse(name).ok()?;
+    // SAFETY: 識別子と値の名前は呼び出しの間有効で、COM オブジェクトはこのスレッドの中だけで使う。
+    let target = unsafe {
+        let item: IShellItem2 = SHCreateItemFromIDList(id.0).ok()?;
+        text(item.GetString(&SYSTEM_LINK_TARGET_PARSING_PATH).ok()?)
+    };
+    (!Path::new(&target).exists()).then_some(target)
 }
 
 /// ウェブページを、既定のブラウザで開く処理。
 pub fn open_page(url: &str) -> io::Result<()> {
-    open_name(url)
+    open_name(url).map(|_| ())
 }
 
-/// 名前で指すものを開く処理。
-fn open_name(name: &str) -> io::Result<()> {
+/// 名前で指すものを開く処理。取り消しを示すエラーのときは `false` を返す。
+fn open_name(name: &str) -> io::Result<bool> {
     let name = wide(name);
     execute(SHELLEXECUTEINFOW {
         lpFile: PCWSTR(name.as_ptr()),
@@ -132,13 +167,16 @@ fn open_name(name: &str) -> io::Result<()> {
     })
 }
 
-/// Windows に登録されたアプリでの実行。
-fn execute(mut info: SHELLEXECUTEINFOW) -> io::Result<()> {
+/// Windows に登録されたアプリでの実行。取り消しを示すエラーのときは `false` を返す。
+fn execute(mut info: SHELLEXECUTEINFOW) -> io::Result<bool> {
     info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
     info.fMask |= SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
     info.nShow = SW_SHOWNORMAL.0;
     // SAFETY: 構造体と、構造体が指す先は呼び出しの間有効である。
-    unsafe { ShellExecuteExW(&mut info) }.map_err(io::Error::other)
+    match unsafe { ShellExecuteExW(&mut info) } {
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(false),
+        result => result.map(|()| true).map_err(io::Error::other),
+    }
 }
 
 /// ファイルかフォルダーを、入っているフォルダーの中で選択した表示。
@@ -478,6 +516,35 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
+    use windows::Win32::System::Com::IPersistFile;
+
+    /// ショートカットの作成。
+    fn link(path: &Path, target: &Path) {
+        // SAFETY: 文字列は呼び出しの間有効で、COM オブジェクトはこのスレッドの中だけで使う。
+        unsafe {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(&HSTRING::from(target)).unwrap();
+            let file: IPersistFile = link.cast().unwrap();
+            file.Save(&HSTRING::from(path), true).unwrap();
+        }
+    }
+
+    #[test]
+    fn bar_8_tells_a_lost_link_from_a_cancel() {
+        initialize();
+        let top = std::env::temp_dir().join(format!("alcedo-link-{}", std::process::id()));
+        fs::create_dir_all(&top).unwrap();
+        let target = top.join("target.txt");
+        fs::write(&target, "").unwrap();
+        link(&top.join("good.lnk"), &target);
+        link(&top.join("lost.lnk"), &top.join("none.txt"));
+        let [good, lost, plain] = ["good.lnk", "lost.lnk", "target.txt"]
+            .map(|name| lost_target(top.join(name).to_str().unwrap()));
+        fs::remove_dir_all(&top).unwrap();
+        assert_eq!((good, plain), (None, None));
+        assert!(lost.is_some_and(|path| path.ends_with("none.txt")));
+    }
 
     #[test]
     fn act_4_renames_long_paths() {

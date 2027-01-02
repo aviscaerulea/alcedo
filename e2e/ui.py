@@ -858,6 +858,14 @@ def scene_open():
     app.finds("alcedomark-a", ["alcedomark-a.vbs"])
     app.key(VK_RETURN)
     assert until(lambda: "「alcedomark-a.vbs」を開けません" in TRAY.notice), "BAR-8: 開けないことを通知しない"
+    put("link.vbs", text=f'Set link = CreateObject("WScript.Shell").CreateShortcut("{TOP}\\alcedolost.lnk")\n'
+                         f'link.TargetPath = "{TOP}\\none.exe"\nlink.Save')
+    subprocess.run(["cscript.exe", "//nologo", FILES / "link.vbs"], check=True)
+    app.settings().click(UPDATE)
+    app.reopen()
+    assert repeat(lambda: app.type("alcedolost"), app.items), "リンク切れのショートカットが見つからない"
+    app.key(VK_RETURN)
+    assert until(lambda: "「alcedolost.lnk」を開けません：リンク先" in TRAY.notice), f"BAR-8: リンク切れを通知しない：{TRAY.notice}"
 
 
 def scene_stay():
