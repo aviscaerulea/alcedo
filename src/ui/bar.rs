@@ -961,6 +961,12 @@ impl Bar {
         usize::try_from(at).ok()
     }
 
+    /// 一覧の一番上に見えている行。
+    fn top_row(&self) -> isize {
+        // SAFETY: 自分の子ウィンドウだけを渡す。
+        unsafe { SendMessageW(self.list, LB_GETTOPINDEX, None, None) }.0
+    }
+
     /// 選択中の行が見える位置までのスクロール。
     fn scroll_to_selection(&self) {
         if let Some(row) = self.selected_row() {
@@ -1014,14 +1020,19 @@ impl Bar {
     }
 
     /// 一覧の `at` にある行の選択。行があったとき `true` を返す。
+    ///
+    /// 別の行を選んだときは、名前の入力をやめる。
     fn select_at(&self, at: LPARAM) -> bool {
         // SAFETY: 自分の子ウィンドウだけを渡す。
         unsafe {
             let row = SendMessageW(self.list, LB_ITEMFROMPOINT, None, Some(at)).0;
             let is_row = row >> 16 == 0;
             if is_row {
-                let row = WPARAM(low(row) as usize);
-                SendMessageW(self.list, LB_SETCURSEL, Some(row), None);
+                let row = low(row) as usize;
+                if self.selected_row() != Some(row) {
+                    self.end_rename();
+                }
+                SendMessageW(self.list, LB_SETCURSEL, Some(WPARAM(row)), None);
             }
             is_row
         }
@@ -2097,14 +2108,19 @@ unsafe extern "system" fn list_proc(
         WM_LBUTTONDBLCLK => LRESULT(0),
         // 標準の滑らかなスクロールは、1 段ごとに画面を 0.3 秒ほど止めるため、描画を止めて動かす。
         WM_MOUSEWHEEL | WM_VSCROLL => {
+            let top = bar.top_row();
             // SAFETY: 自分の子ウィンドウと、受け取った引数だけを渡す。
-            unsafe {
+            let result = unsafe {
                 SendMessageW(window, WM_SETREDRAW, Some(WPARAM(0)), None);
                 let result = DefSubclassProc(window, message, wparam, lparam);
                 SendMessageW(window, WM_SETREDRAW, Some(WPARAM(1)), None);
                 let _ = RedrawWindow(Some(window), None, None, RDW_INVALIDATE | RDW_FRAME);
                 result
+            };
+            if bar.top_row() != top {
+                bar.end_rename();
             }
+            result
         }
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {

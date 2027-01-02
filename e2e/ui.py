@@ -888,6 +888,46 @@ def scene_stay():
     assert not app.visible(), "CLS-2: 操作から 10 秒を過ぎた切り替えで閉じない"
 
 
+def scene_rename():
+    """ACT-4：名前の入力中の、一覧のスクロールと別の行のクリック"""
+    names = [f"alcedomark-{at:02}.txt" for at in range(30)]
+    put(*names)
+    for age, name in enumerate(names):
+        os.utime(FILES / name, (2e9 - age, 2e9 - age))
+    configure(top='close_after = "never"')
+    app = App().ready()
+    name = user.GetDlgItem(app.bar, 102)
+    renaming = lambda: user.GetWindowLongW(W.HWND(name), -16) & 0x10000000
+    app.show()
+    app.finds("alcedomark", names)
+
+    def start():
+        app.key(VK_F2)
+        assert until(renaming), "ACT-4: 名前の入力が始まらない"
+        user.SendMessageW(name, WM_SETTEXT, 0, C.create_unicode_buffer("alcedomark-new.txt"))
+
+    wheel = lambda step: user.SendMessageW(app.list, 0x20A, step << 16 & 0xFFFFFFFF, None)
+    start()
+    wheel(120)
+    assert renaming(), "ACT-4: 一覧が動かないのに、名前の入力をやめた"
+    wheel(-120)
+    assert not renaming(), "ACT-4: ホイールで一覧が動いても、名前の入力欄が残る"
+    wheel(120)
+    start()
+    user.SendMessageW(app.list, 0x115, 3, None)
+    assert not renaming(), "ACT-4: スクロールバーで一覧が動いても、名前の入力欄が残る"
+    user.SendMessageW(app.list, 0x115, 2, None)
+    row = user.SendMessageW(app.list, LB_GETITEMHEIGHT, 0, None)
+    chosen = lambda: user.SendMessageW(app.list, LB_GETCURSEL, 0, None)
+    for at, message in [(1, WM_RBUTTONDOWN), (2, WM_LBUTTONDOWN)]:
+        start()
+        user.SendMessageW(app.list, message, 0, row * (at - 1) + 5 << 16 | 20)
+        assert renaming(), "ACT-4: 同じ行のクリックで名前の入力をやめた"
+        user.SendMessageW(app.list, message, 0, row * at + 5 << 16 | 20)
+        assert not renaming() and chosen() == at, f"ACT-4: 別の行をクリックしても、名前の入力欄が残る：{chosen()}"
+    assert app.visible() and sorted(os.listdir(FILES)) == names, "ACT-4: やめたのに名前を変えた"
+
+
 def scene_copy():
     """BAR-6：パスのコピー"""
     put("alcedomark-b.vbs")
