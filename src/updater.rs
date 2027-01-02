@@ -258,7 +258,7 @@ fn update_fixed(engine: &Engine, outside: &Outside, batch: &Batch) {
 fn update_detected(engine: &Engine, rules: &Rules, drive: &Drive) -> io::Result<bool> {
     let scope = Scope::new(rules);
     let read = Some(Instant::now());
-    let caught = Journal::open(&drive.name)?.read(drive.position, &drive.index, &scope)?;
+    let caught = Journal::open(&drive.name)?.read(drive.position, &drive.index)?;
     let Caught::Changes(position, changes) = caught else {
         return Ok(false);
     };

@@ -5,6 +5,7 @@ pub mod google;
 pub mod history;
 pub mod index;
 pub mod journal;
+pub mod links;
 pub mod merge;
 pub mod mft;
 pub mod normalize;

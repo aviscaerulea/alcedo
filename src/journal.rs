@@ -1,32 +1,26 @@
 //! 管理者権限を使わない、NTFS の変更履歴の読み取り。
 
 use crate::index::Index;
+use crate::links;
 use crate::merge::Changes;
-use crate::mft::{self, FIRST_USER_RECORD};
-use crate::normalize::normalize;
+use crate::mft::{self, FIRST_USER_RECORD, Name};
 use crate::protocol::{Node, Position};
-use crate::scope::{Folder, Scope};
 use crate::volume::{self, CHANGES_LIMIT};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::AsRawHandle;
 use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND, HANDLE,
 };
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Ioctl::*;
-use windows::core::{HSTRING, PWSTR};
 
 /// `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`（`winioctl.h` の定義。`windows` クレートにはない）。
 const READ_WITHOUT_PRIVILEGE: u32 = 0x0009_03AB;
 
-const LONGEST_PATH: usize = 1 << 15;
-const TRIES: usize = 3;
-const SEPARATOR: u16 = b'\\' as u16;
 const SHARE_ALL: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
 const OPEN_ITSELF: u32 = FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0;
 const LEAVES_A_NAME: u32 = USN_REASON_FILE_DELETE
@@ -37,7 +31,6 @@ const LEAVES_A_NAME: u32 = USN_REASON_FILE_DELETE
 /// 開いた変更履歴。
 pub struct Journal {
     file: File,
-    drive: String,
     id: u64,
     end: i64,
 }
@@ -66,9 +59,11 @@ struct Known {
 }
 
 /// 番号から引いた、今の内容。
+#[derive(Default)]
 struct Now {
     folder: bool,
-    names: Vec<Node>,
+    modified: u32,
+    names: Vec<Name>,
 }
 
 /// 開けなかった番号の扱い。
@@ -100,7 +95,6 @@ impl Journal {
         )?;
         Ok(Journal {
             file,
-            drive: drive.to_owned(),
             id: data.UsnJournalID,
             end: data.NextUsn,
         })
@@ -116,8 +110,8 @@ impl Journal {
 
     /// 前回の位置から、開いたときの末尾までの変更のうち、索引に関わるものの読み取り。
     ///
-    /// 読んでいる間に親フォルダーが別のものに入れ替わった場合は、内容を引き直す。
-    pub fn read(&self, since: Position, index: &Index, scope: &Scope) -> io::Result<Caught> {
+    /// 検索の対象に入らない名前も含む。
+    pub fn read(&self, since: Position, index: &Index) -> io::Result<Caught> {
         if since.journal != self.id {
             return Ok(Caught::Lost);
         }
@@ -144,26 +138,62 @@ impl Journal {
         if related.len() > CHANGES_LIMIT {
             return Ok(Caught::Lost);
         }
-        let mut reader = Reader {
-            journal: self,
-            scope,
-            parents: HashMap::new(),
-            path: vec![0; LONGEST_PATH],
+        let position = Position {
+            journal: self.id,
+            next,
         };
-        for _ in 0..TRIES {
-            let Some(changes) = reader.changes(&related, &seen, &known) else {
-                return Ok(Caught::Lost);
+        let changes = self.changes(&related, &seen, &known);
+        Ok(changes.map_or(Caught::Lost, |changes| Caught::Changes(position, changes)))
+    }
+
+    /// 選んだ番号の、今の内容。変更を追えない場合は `None` を返す。
+    fn changes(
+        &self,
+        related: &HashSet<u32>,
+        seen: &HashMap<u32, Seen>,
+        known: &Known,
+    ) -> Option<Changes> {
+        let mut changes = Changes::default();
+        for &number in related {
+            let seen = &seen[&number];
+            let now = match self.now(seen.reference) {
+                Ok(now) => now,
+                Err(error) => match fate(&error, seen, number, known) {
+                    Fate::Gone => Now::default(),
+                    Fate::Kept => continue,
+                    Fate::Unclear => return None,
+                },
             };
-            if reader.is_settled() {
-                let position = Position {
-                    journal: self.id,
-                    next,
-                };
-                return Ok(Caught::Changes(position, changes));
+            changes.changed.insert(number);
+            let names = now.names.into_iter().map(|name| Node {
+                record: number,
+                parent: name.parent,
+                modified: now.modified,
+                name: name.text,
+            });
+            if now.folder {
+                changes
+                    .folders
+                    .extend(names.map(|node| (node, seen.created)));
+            } else {
+                changes.files.extend(names);
             }
-            reader.parents.clear();
         }
-        Ok(Caught::Lost)
+        Some(changes)
+    }
+
+    /// 番号から引いた今の内容。
+    fn now(&self, reference: u64) -> io::Result<Now> {
+        let file = links::open(&self.file, reference)?;
+        let information = information(&file)?;
+        let written = information.ftLastWriteTime;
+        Ok(Now {
+            folder: information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+            modified: mft::unix_seconds(
+                (written.dwHighDateTime as u64) << 32 | written.dwLowDateTime as u64,
+            ),
+            names: links::names(&file)?,
+        })
     }
 }
 
@@ -263,210 +293,6 @@ fn is_missing(error: &io::Error) -> bool {
         || volume::is_error(error, ERROR_PATH_NOT_FOUND.0)
 }
 
-/// 番号から今の内容を引く処理。1 回の読み取りの間、親フォルダーの番号を使い回す。
-///
-/// 名前は対にならないサロゲートを含みうるため、開くためのパスは UTF-16 のまま扱う。
-struct Reader<'a> {
-    journal: &'a Journal,
-    scope: &'a Scope,
-    parents: HashMap<Vec<u16>, u32>,
-    path: Vec<u16>,
-}
-
-impl Reader<'_> {
-    /// 選んだ番号の、今の内容。変更を追えない場合は `None` を返す。
-    fn changes(
-        &mut self,
-        related: &HashSet<u32>,
-        seen: &HashMap<u32, Seen>,
-        known: &Known,
-    ) -> Option<Changes> {
-        let mut changes = Changes::default();
-        for &number in related {
-            let seen = &seen[&number];
-            let now = match self.now(number, seen.reference) {
-                Ok(now) => now?,
-                Err(error) => match fate(&error, seen, number, known) {
-                    Fate::Gone => Now {
-                        folder: false,
-                        names: Vec::new(),
-                    },
-                    Fate::Kept => continue,
-                    Fate::Unclear => return None,
-                },
-            };
-            if now.names.is_empty() && !known.names.contains_key(&number) {
-                continue;
-            }
-            changes.changed.insert(number);
-            if now.folder {
-                let folders = now.names.into_iter().map(|name| (name, seen.created));
-                changes.folders.extend(folders);
-            } else {
-                changes.files.extend(now.names);
-            }
-        }
-        Some(changes)
-    }
-
-    /// 使い回した番号が、今も同じパスのフォルダーを指すかの判定。
-    ///
-    /// 開けなくなったパスは、別のフォルダーに入れ替わったとはみなさない。
-    fn is_settled(&self) -> bool {
-        let mut parents = self.parents.iter();
-        !parents.any(|(path, &number)| self.number(path).is_ok_and(|now| now != number))
-    }
-
-    /// 番号から引いた今の内容。検索の対象に入らない名前は含めない。
-    ///
-    /// 引いている間に改名が続いて定まらない場合は `None` を返す。
-    fn now(&mut self, number: u32, reference: u64) -> io::Result<Option<Now>> {
-        for _ in 0..TRIES {
-            let file = self.open(reference)?;
-            match self.names(number, &file) {
-                Ok(None) => {}
-                Err(error) if is_missing(&error) => {}
-                now => return now,
-            }
-        }
-        Ok(None)
-    }
-
-    /// 番号で指すファイルかフォルダーを、中身を読まずに開く処理。
-    fn open(&self, reference: u64) -> io::Result<File> {
-        let target = FILE_ID_DESCRIPTOR {
-            dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
-            Type: FileIdType,
-            Anonymous: FILE_ID_DESCRIPTOR_0 {
-                FileId: reference as i64,
-            },
-        };
-        // SAFETY: 構造体は呼び出しの間有効で、返ったハンドルにはほかに所有者がいない。
-        unsafe {
-            OpenFileById(
-                HANDLE(self.journal.file.as_raw_handle()),
-                &target,
-                0,
-                FILE_SHARE_MODE(SHARE_ALL),
-                None,
-                FILE_FLAGS_AND_ATTRIBUTES(OPEN_ITSELF),
-            )
-            .map(|handle| File::from_raw_handle(handle.0))
-        }
-        .map_err(|_| io::Error::last_os_error())
-    }
-
-    /// 開いたファイルかフォルダーの、対象に入る名前。
-    ///
-    /// 対象に入る名前があり、親の番号を引く間にパスが変わった場合は `None` を返す。
-    fn names(&mut self, number: u32, file: &File) -> io::Result<Option<Now>> {
-        let information = information(file)?;
-        let folder = information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-        let written = information.ftLastWriteTime;
-        let modified =
-            mft::unix_seconds((written.dwHighDateTime as u64) << 32 | written.dwLowDateTime as u64);
-        let path = self.path(file)?;
-        let paths = if information.nNumberOfLinks > 1 {
-            self.links(&path)?
-        } else {
-            vec![path.clone()]
-        };
-        let mut names = Vec::new();
-        for path in &paths {
-            let Some(end) = path.iter().rposition(|&unit| unit == SEPARATOR) else {
-                continue;
-            };
-            let parent = &path[..end];
-            let [whole, above, name] =
-                [path, parent, &path[end + 1..]].map(String::from_utf16_lossy);
-            if self.is_target(&whole, &above, &name, folder) {
-                names.push(Node {
-                    record: number,
-                    parent: self.parent(parent)?,
-                    modified,
-                    name,
-                });
-            }
-        }
-        let is_same = names.is_empty() || self.path(file)? == path;
-        Ok(is_same.then_some(Now { folder, names }))
-    }
-
-    /// 検索の対象に入るかの判定。
-    fn is_target(&self, path: &str, parent: &str, name: &str, folder: bool) -> bool {
-        let place = |path: &str| self.scope.place(&format!("{}{path}", self.journal.drive));
-        // NTFS は、使用中に削除されたファイルを `$Extend` の中へ移す。
-        if name.is_empty() || path.starts_with("\\$Extend\\") {
-            false
-        } else if folder {
-            place(path) != Folder::Dropped
-        } else {
-            self.scope.keeps_file(place(parent), &normalize(name))
-        }
-    }
-
-    /// 親フォルダーの番号。`path` は、ドライブ名のない `\` 始まりのパスか、空（ドライブ）とする。
-    fn parent(&mut self, path: &[u16]) -> io::Result<u32> {
-        if let Some(&number) = self.parents.get(path) {
-            return Ok(number);
-        }
-        let number = self.number(path)?;
-        self.parents.insert(path.to_owned(), number);
-        Ok(number)
-    }
-
-    /// フォルダーを開いて引いた番号。`path` は `parent` と同じ形とする。
-    fn number(&self, path: &[u16]) -> io::Result<u32> {
-        let mut folder = OsString::from(&self.journal.drive);
-        folder.push(OsString::from_wide(path));
-        folder.push("\\");
-        record(&folder)
-    }
-
-    /// 開いたファイルの、ドライブ名のないパス。
-    fn path(&mut self, file: &File) -> io::Result<Vec<u16>> {
-        // SAFETY: 受け取り先の長さはスライスが持つ。
-        let length = unsafe {
-            GetFinalPathNameByHandleW(
-                HANDLE(file.as_raw_handle()),
-                &mut self.path,
-                VOLUME_NAME_NONE,
-            )
-        } as usize;
-        if length == 0 || length > self.path.len() {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(self.path[..length].to_vec())
-    }
-
-    /// 同じファイルを指すすべての名前（ハードリンク）の、ドライブ名のないパス。
-    fn links(&mut self, path: &[u16]) -> io::Result<Vec<Vec<u16>>> {
-        let mut first: Vec<u16> = format!(r"\\?\{}", self.journal.drive)
-            .encode_utf16()
-            .collect();
-        first.extend_from_slice(path);
-        let first = HSTRING::from_wide(&first);
-        let mut found = Vec::new();
-        let mut length = self.path.len() as u32;
-        // SAFETY: 受け取り先は `length` の長さを持ち、開いた検索はここで 1 回だけ閉じる。
-        unsafe {
-            let search = FindFirstFileNameW(&first, 0, &mut length, PWSTR(self.path.as_mut_ptr()))
-                .map_err(|_| io::Error::last_os_error())?;
-            loop {
-                let end = (length as usize).min(self.path.len());
-                let name = self.path[..end].split(|&unit| unit == 0).next();
-                found.push(name.unwrap_or_default().to_vec());
-                length = self.path.len() as u32;
-                if FindNextFileNameW(search, &mut length, PWSTR(self.path.as_mut_ptr())).is_err() {
-                    break;
-                }
-            }
-            let _ = FindClose(search);
-        }
-        Ok(found)
-    }
-}
-
 /// 開いたファイルの情報。
 fn information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut information = BY_HANDLE_FILE_INFORMATION::default();
@@ -493,8 +319,9 @@ pub mod tests {
     use super::*;
     use crate::index::{Builder, Item};
     use crate::merge::{Merged, merge};
-    use crate::scope::Rules;
+    use crate::scope::{Rules, Scope};
     use std::fs;
+    use std::os::windows::ffi::OsStringExt;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -619,7 +446,7 @@ pub mod tests {
         fn catch(&mut self) -> Merged {
             let scope = Scope::new(&self.rules);
             let journal = Journal::open(&self.drive).unwrap();
-            let caught = journal.read(self.position, &self.index, &scope).unwrap();
+            let caught = journal.read(self.position, &self.index).unwrap();
             let Caught::Changes(position, changes) = caught else {
                 panic!("変更を追えない");
             };
@@ -650,8 +477,7 @@ pub mod tests {
             place.rename(&format!("対象/{at}.txt"), &format!("対象/{}.txt", at + 1));
         }
         let written = Journal::open(&place.drive).unwrap().end;
-        let scope = Scope::new(&place.rules);
-        let caught = journal.read(place.position, &place.index, &scope).unwrap();
+        let caught = journal.read(place.position, &place.index).unwrap();
         let Caught::Changes(position, _) = caught else {
             panic!("変更を追えない");
         };
@@ -746,30 +572,6 @@ pub mod tests {
     }
 
     #[test]
-    fn idx_13_a_folder_swapped_while_reading_is_noticed() {
-        let place = place("swapped", &["対象/一/a.txt", "対象/二/b.txt"]);
-        let journal = Journal::open(&place.drive).unwrap();
-        let scope = Scope::new(&place.rules);
-        let mut reader = Reader {
-            journal: &journal,
-            scope: &scope,
-            parents: HashMap::new(),
-            path: vec![0; LONGEST_PATH],
-        };
-        let one = place.path("対象").join("一");
-        let units: Vec<u16> = one.to_str().unwrap()[2..].encode_utf16().collect();
-        let former = reader.parent(&units).unwrap();
-        assert!(reader.is_settled());
-        place.rename("対象/一", "対象/古い");
-        assert!(reader.is_settled());
-        place.rename("対象/二", "対象/一");
-        assert!(!reader.is_settled());
-        reader.parents.clear();
-        assert_ne!(reader.parent(&units).unwrap(), former);
-        assert!(reader.is_settled());
-    }
-
-    #[test]
     fn idx_14_catches_a_folder_filled_before_moving_in() {
         let mut place = place("filled", &["対象/残る.txt"]);
         place.put("対象の外/新しい/中/作る.txt");
@@ -805,7 +607,6 @@ pub mod tests {
     #[test]
     fn idx_15_renames_outside_the_target_do_not_lose_the_changes() {
         let place = place("restless", &["対象/残る.txt", "0.txt"]);
-        let scope = Scope::new(&place.rules);
         let is_done = AtomicBool::new(false);
         let mut since = place.position;
         let mut lost = 0;
@@ -822,7 +623,7 @@ pub mod tests {
                     failed += 1;
                     continue;
                 };
-                match journal.read(since, &place.index, &scope) {
+                match journal.read(since, &place.index) {
                     Ok(Caught::Changes(..)) => {}
                     Ok(Caught::Lost) => lost += 1,
                     Err(_) => failed += 1,
@@ -838,7 +639,6 @@ pub mod tests {
     fn idx_16_a_broken_history_needs_everything() {
         let place = place("broken", &[]);
         let journal = Journal::open(&place.drive).unwrap();
-        let scope = Scope::new(&place.rules);
         for position in [
             Position {
                 journal: place.position.journal.wrapping_add(1),
@@ -849,7 +649,7 @@ pub mod tests {
                 ..place.position
             },
         ] {
-            let caught = journal.read(position, &place.index, &scope).unwrap();
+            let caught = journal.read(position, &place.index).unwrap();
             assert!(matches!(caught, Caught::Lost), "{position:?}");
         }
     }

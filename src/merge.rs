@@ -1,8 +1,9 @@
 //! 全件からの索引の作成と、変更分の取り込み。
 
 use crate::index::{Builder, Index, Item, NO_PARENT};
+use crate::normalize::normalize;
 use crate::protocol::{Entry, Node, read_entry};
-use crate::scope::Scope;
+use crate::scope::{Folder, Scope};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 
@@ -91,12 +92,16 @@ fn combine(index: &Index, scope: &Scope, drive: &str, changes: &Changes) -> Opti
         .copied()
         .zip(0..)
         .collect();
+    let place = |node: &Node| {
+        let parent = known.get(&node.parent);
+        parent.map_or(Folder::Dropped, |&id| scope.place(&index.path(id)))
+    };
+    let adds_folder =
+        |node: &Node| scope.folder(place(node), &normalize(&node.name)) != Folder::Dropped;
+    let adds_file = |node: &Node| scope.keeps_file(place(node), &normalize(&node.name));
     let touches = index.records.iter().any(|r| changes.changed.contains(r))
-        || changes
-            .folders
-            .iter()
-            .any(|(n, _)| known.contains_key(&n.parent))
-        || changes.files.iter().any(|n| known.contains_key(&n.parent));
+        || changes.folders.iter().any(|(node, _)| adds_folder(node))
+        || changes.files.iter().any(adds_file);
     if !touches {
         return None;
     }
