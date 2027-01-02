@@ -3,7 +3,7 @@
 use crate::index::{Builder, Index, Item, NO_PARENT};
 use crate::normalize::normalize;
 use crate::protocol::{Entry, Node, read_entry};
-use crate::scope::{Folder, Scope};
+use crate::scope::{Folder, Rules, Scope};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 
@@ -156,6 +156,14 @@ impl Change {
             Change::Removed(from) | Change::Renamed { from, .. } => from,
         }
     }
+
+    /// 改名で現れた、検索する場所かその上のフォルダー。
+    pub fn returned_root(&self, rules: &Rules) -> Option<&str> {
+        match self {
+            Change::Renamed { to, .. } if rules.leads_to_root(to) => Some(to),
+            _ => None,
+        }
+    }
 }
 
 /// パス 1 つの変更の、今の索引への取り込み。
@@ -287,7 +295,6 @@ fn parents_first(folders: Vec<Item<'_>>, root: u32) -> Vec<Item<'_>> {
 mod tests {
     use super::*;
     use crate::protocol::{write_end, write_file, write_folder};
-    use crate::scope::Rules;
 
     const ROOT: u32 = 5;
 

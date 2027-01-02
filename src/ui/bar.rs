@@ -1309,7 +1309,7 @@ impl Bar {
     ///
     /// 閉じている間は CPU を使わないように、`MOST_CHANGES` 件までは、次に開くまで反映を待つ。
     fn notice(&self, change: Change) {
-        if !self.engine.covers(change.from()) {
+        if !self.engine.concerns(&change) {
             return;
         }
         self.changes.borrow_mut().push((change, Instant::now()));

@@ -708,6 +708,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn idx_18_a_place_that_comes_back_is_read_again() {
+        for (place, moved) in [("one", "one"), ("top\\one", "top")] {
+            let mut rig = Rig::new(&format!("back-{moved}"), &[place]);
+            rig.put(&format!("{place}/a-1.txt"));
+            rig.put("other/b-1.txt");
+            rig.update();
+            let rename = |rig: &Rig, from: &str, to: &str| {
+                let files = rig.work.join("files");
+                fs::rename(files.join(from), files.join(to)).unwrap();
+                let [from, to] = [from, to].map(|name| format!("{}\\{name}", rig.drive));
+                let change = Change::Renamed { from, to };
+                let concerns = rig.engine.concerns(&change);
+                rig.engine.change(&change, Instant::now());
+                (concerns, !rig.engine.lock().drives[0].places.is_empty())
+            };
+            assert_eq!(rename(&rig, moved, "away"), (true, false));
+            assert!(rig.found("txt").is_empty());
+            assert_eq!(rename(&rig, "away", moved), (true, true), "{moved}");
+            rig.update();
+            assert_eq!(rig.found("txt"), ["a-1.txt"]);
+            let inside = format!("{place}\\other");
+            assert_eq!(rename(&rig, "other", &inside), (false, false));
+        }
+    }
+
+    #[test]
     fn idx_9_idx_10_an_update_stopped_by_an_exclusion_starts_again() {
         let mut rig = Rig::new("stopped", &["one", "two"]);
         rig.put("one/a-1.txt");

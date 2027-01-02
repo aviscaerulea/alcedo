@@ -29,6 +29,14 @@ impl Rules {
             .map(|(root, _)| root)
             .collect()
     }
+
+    /// 無効でない検索する場所そのものか、その上のフォルダーかの判定。
+    pub fn leads_to_root(&self, path: &str) -> bool {
+        let path: Vec<String> = parts(path).collect();
+        let roots = self.active_roots();
+        let mut roots = roots.iter().map(|root| parts(root).collect::<Vec<_>>());
+        roots.any(|root| root.starts_with(&path))
+    }
 }
 
 /// 検索する場所が無効になる理由。

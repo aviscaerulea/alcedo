@@ -594,6 +594,13 @@ impl Engine {
         })
     }
 
+    /// 削除か改名が索引に関わりうるかの判定。
+    ///
+    /// 前のパスが `covers` に当たるか、検索する場所かその上のフォルダーが戻ってきたとき `true` を返す。
+    pub fn concerns(&self, change: &Change) -> bool {
+        self.covers(change.from()) || change.returned_root(&self.lock().settings.rules).is_some()
+    }
+
     /// 削除か改名が索引に関わりうるパスかの判定。
     ///
     /// 検索の対象のフォルダーの直下、対象のフォルダー自身、そこへ至る途中のフォルダーのとき `true` を返す。
@@ -609,6 +616,7 @@ impl Engine {
     ///
     /// `at` は変更を知った時刻とし、それより前の変更をすべて読んだ索引には反映しない。
     /// 更新の途中のときは、更新した索引にも反映する。
+    /// 検索する場所かその上のフォルダーが、索引にないパスから戻ってきたときは、その場所の更新を依頼する。
     /// 検索を待たせないように、時間のかかる処理は状態を占有せずに行う。
     pub fn change(&self, change: &Change, at: Instant) {
         self.edit(change, at);
@@ -645,6 +653,7 @@ impl Engine {
             };
             let edited = edit(&before, &scope, &name, change)
                 .map(|index| (places(&index, &known), Arc::new(index)));
+            let returned = change.returned_root(&rules).filter(|_| edited.is_none());
             let mut state = self.lock();
             let Some(place) = find(&state) else { return };
             let State {
@@ -662,6 +671,10 @@ impl Engine {
                     }
                 }
                 drive.edits.push((change.clone(), at));
+                drop(state);
+                if let Some(place) = returned {
+                    self.update_place(place);
+                }
                 return;
             }
         }
