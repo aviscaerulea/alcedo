@@ -960,8 +960,9 @@ def scene_copy():
 
 
 def scene_exclude():
-    """EXC-2〜EXC-4：除外の追加と取り消し"""
+    """EXC-2〜EXC-4、EXC-14：除外の追加と取り消し、前後の空白"""
     put("work/log/a.txt", "log/b.txt", "log/c.txt", "d.txt")
+    put("\u3000資料/控え.dat", "資料/\u3000控え.dat", "資料/控え.dat")
     configure()
     app = App().ready()
     app.show()
@@ -990,6 +991,18 @@ def scene_exclude():
     user.PostMessageW(app.bar, WM_ACTIVATE, 0, 0)
     assert repeat(lambda: user.PostMessageW(app.bar, WM_KEYDOWN, VK_ESCAPE, 0), lambda: not shown()), "メニューが閉じない"
     assert until(lambda: not app.visible()), "CLS-2: メニューの表示中に前面を離れた検索バーが閉じない"
+
+    form = app.settings()
+    for kind, text, count, listed in [(0, " \u3000資料 ", 2, "フォルダー名：\u3000資料"), (3, " \u3000控え* ", 1, "ファイル名：\u3000控え*")]:
+        form.choose_kind(kind)
+        form.write(TEXT, text)
+        assert until(lambda: f" {count} 件" in form.text(COUNT)), f"EXC-14: 減る件数が違う：{form.text(COUNT)}"
+        form.click(EXCLUSION_ADD)
+        assert list_items(form.part(EXCLUSIONS))[-1] == listed, f"EXC-14: {list_items(form.part(EXCLUSIONS))}"
+    form.click(SAVE)
+    app.reopen()
+    app.type("dat")
+    assert until(lambda: app.items() == [f"{TOP}\\資料\\控え.dat"]), f"EXC-14: 除外したものが違う：{app.items()}"
 
 
 def scene_settings():

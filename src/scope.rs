@@ -140,7 +140,7 @@ impl Scope {
             file_names: rules
                 .file_names
                 .iter()
-                .map(|n| normalize(n.trim()).into_owned())
+                .map(|n| normalize(n.trim_matches(' ')).into_owned())
                 .collect(),
         };
         for path in rules.active_roots() {
@@ -317,6 +317,19 @@ mod tests {
         ] {
             assert!(keeps(name), "{name}");
         }
+    }
+
+    #[test]
+    fn exc_14_a_full_width_space_is_part_of_a_file_name() {
+        let scope = Scope::new(&Rules {
+            roots: list(&["D:\\"]),
+            file_names: list(&["\u{3000}控え*"]),
+            ..Rules::default()
+        });
+        let folder = walk(&scope, "D:\\資料");
+        let keeps = |name: &str| scope.keeps_file(folder, &normalize(name));
+        assert!(!keeps("\u{3000}控え.txt"));
+        assert!(keeps("控え.txt"));
     }
 
     #[test]

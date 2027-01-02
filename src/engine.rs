@@ -360,7 +360,7 @@ impl Engine {
                 index.count_removed(|_| false, |name| scope::extension(name) == Some(&extension))
             }
             Exclusion::File(pattern) => {
-                let pattern = normalize(pattern.trim());
+                let pattern = normalize(pattern.trim_matches(' '));
                 index.count_removed(|_| false, |name| matches_name(&pattern, name))
             }
         };

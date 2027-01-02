@@ -464,23 +464,8 @@ impl Form {
 
     /// 入力中の除外。
     fn typed(&self) -> Option<Exclusion> {
-        let text = self.text(TEXT);
-        let text = text.trim_end_matches('\\');
-        if text.is_empty() {
-            return None;
-        }
-        match self.send(KIND, CB_GETCURSEL, 0, 0) as usize {
-            KIND_NAME => Some(Exclusion::Name(text.to_owned())),
-            KIND_PATH => {
-                let path = full_path(text).unwrap_or_else(|| text.to_owned());
-                Some(Exclusion::Path(path))
-            }
-            KIND_FILE => Some(Exclusion::File(text.to_owned())),
-            _ => {
-                let extension = text.trim_start_matches('.');
-                (!extension.is_empty()).then(|| Exclusion::Extension(extension.to_owned()))
-            }
-        }
+        let kind = self.send(KIND, CB_GETCURSEL, 0, 0) as usize;
+        typed_exclusion(kind, &window_text(self.control(TEXT)))
     }
 
     /// 入力中の除外で減る件数の表示。
@@ -1124,6 +1109,26 @@ pub fn move_controls(controls: &[(HWND, RECT)], font: HFONT, dpi: u32) {
     }
 }
 
+/// 種類 `kind` の欄に入力した文字列が表す除外。
+fn typed_exclusion(kind: usize, text: &str) -> Option<Exclusion> {
+    let text = text.trim_matches(' ').trim_end_matches('\\');
+    if text.is_empty() {
+        return None;
+    }
+    match kind {
+        KIND_NAME => Some(Exclusion::Name(text.to_owned())),
+        KIND_PATH => {
+            let path = full_path(text).unwrap_or_else(|| text.to_owned());
+            Some(Exclusion::Path(path))
+        }
+        KIND_FILE => Some(Exclusion::File(text.to_owned())),
+        _ => {
+            let extension = text.trim_start_matches('.');
+            (!extension.is_empty()).then(|| Exclusion::Extension(extension.to_owned()))
+        }
+    }
+}
+
 /// 設定にある除外の一覧。
 fn exclusions(rules: &Rules) -> Vec<Exclusion> {
     let names = rules.folder_names.iter().cloned().map(Exclusion::Name);
@@ -1438,6 +1443,25 @@ mod tests {
         assert!(
             line.starts_with("C: 1,200 件") && line.ends_with("更新に失敗：理由"),
             "{line}"
+        );
+    }
+
+    #[test]
+    fn exc_14_keeps_full_width_spaces_around_a_name() {
+        let name = |text: &str| typed_exclusion(KIND_NAME, text);
+        assert_eq!(
+            name("  \u{3000}資料\u{3000} "),
+            Some(Exclusion::Name("\u{3000}資料\u{3000}".into()))
+        );
+        assert_eq!(name(" 資料 "), Some(Exclusion::Name("資料".into())));
+        assert_eq!(name("   "), None);
+        assert_eq!(
+            typed_exclusion(KIND_PATH, " C:\\\u{3000}資料\u{3000}\\ "),
+            Some(Exclusion::Path("C:\\\u{3000}資料\u{3000}".into()))
+        );
+        assert_eq!(
+            typed_exclusion(KIND_FILE, " \u{3000}*.txt "),
+            Some(Exclusion::File("\u{3000}*.txt".into()))
         );
     }
 
