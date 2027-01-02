@@ -858,6 +858,34 @@ def scene_open():
     assert until(lambda: "「alcedomark-a.vbs」を開けません" in TRAY.notice), "BAR-8: 開けないことを通知しない"
 
 
+def scene_stay():
+    """CLS-1〜CLS-3：操作の後に残した検索バーと、ほかのウィンドウへの切り替え"""
+    put("alcedomark-a.vbs")
+    configure(top='close_after = "never"')
+    app = App().ready()
+    app.show()
+    app.finds("alcedomark", ["alcedomark-a.vbs"])
+    leave = lambda: user.SendMessageW(app.bar, WM_ACTIVATE, 0, None)
+
+    def operate():
+        user.SendMessageW(app.bar, WM_ACTIVATE, 1, None)
+        user.SendMessageW(app.edit, WM_KEYDOWN, VK_RETURN, None)
+        assert app.visible(), "CLS-1: 残す設定なのに、操作の後に閉じた"
+
+    operate()
+    leave()
+    assert app.visible(), "CLS-3: 操作の直後に前面を離れた検索バーが閉じた"
+    leave()
+    assert not app.visible(), "CLS-3: 操作が前に出した後の切り替えでも残る"
+    app.show()
+    app.finds("alcedomark", ["alcedomark-a.vbs"])
+    operate()
+    time.sleep(10.2)
+    assert app.visible()
+    leave()
+    assert not app.visible(), "CLS-2: 操作から 10 秒を過ぎた切り替えで閉じない"
+
+
 def scene_copy():
     """BAR-6：パスのコピー"""
     put("alcedomark-b.vbs")

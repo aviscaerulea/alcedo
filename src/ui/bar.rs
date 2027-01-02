@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -58,6 +58,7 @@ const RENAME_ID: i32 = 102;
 const SEARCH_TIMER: usize = 1;
 const LIMIT: usize = 200;
 const MOST_CHANGES: usize = 20;
+const FRONTING_LIMIT: Duration = Duration::from_secs(10);
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 /// キーを押し続けたときの、2 回目からのメッセージに付くビット。
 const REPEATED: isize = 1 << 30;
@@ -133,7 +134,7 @@ pub struct Bar {
     shown: Cell<bool>,
     active: Cell<bool>,
     busy: Cell<bool>,
-    stays: Cell<bool>,
+    operated: Cell<Option<Instant>>,
     rows: Cell<i32>,
     gap: Cell<i32>,
     keeps: Cell<bool>,
@@ -271,7 +272,7 @@ impl Bar {
                 shown: Cell::new(false),
                 active: Cell::new(false),
                 busy: Cell::new(false),
-                stays: Cell::new(false),
+                operated: Cell::new(None),
                 rows: Cell::new(settings.visible_rows as i32),
                 gap: Cell::new(settings.row_gap as i32),
                 keeps: Cell::new(false),
@@ -507,7 +508,7 @@ impl Bar {
     fn reset(&self) {
         self.end_rename();
         self.stop_waiting();
-        self.stays.set(false);
+        self.operated.set(None);
         self.missed.set(false);
         self.keeps.set(false);
         self.engine.forget_undo();
@@ -1026,7 +1027,7 @@ impl Bar {
     /// 結果を開く処理。
     fn open(&self, found: Found) {
         let engine = self.engine.clone();
-        self.stays.set(true);
+        self.operated.set(Some(Instant::now()));
         self.run(true, move || {
             shell::open(&found).map_err(|e| format!("「{}」を開けません：{e}", found.name()))?;
             engine
@@ -1038,7 +1039,7 @@ impl Bar {
     /// 選択中のファイルの、フォルダーの中での表示。
     fn reveal_selected(&self) {
         if let Some(path) = self.selected_path() {
-            self.stays.set(true);
+            self.operated.set(Some(Instant::now()));
             self.run(false, move || {
                 shell::reveal(&path).map_err(|e| format!("「{path}」を表示できません：{e}"))
             });
@@ -1051,7 +1052,7 @@ impl Bar {
             return;
         };
         let (engine, target) = (self.engine.clone(), self.target());
-        self.stays.set(true);
+        self.operated.set(Some(Instant::now()));
         self.run(false, move || {
             let deleted = shell::delete(target.window(), &path);
             target.post(WM_DELETED);
@@ -1233,9 +1234,9 @@ impl Bar {
                 }
             }
             Some(Action::System(id)) => {
-                self.stays.set(true);
+                self.operated.set(Some(Instant::now()));
                 if let Err(e) = system.invoke(id, at) {
-                    self.stays.set(false);
+                    self.operated.set(None);
                     if e.code() != ERROR_CANCELLED.to_hresult() {
                         self.warn(&format!("「{}」を操作できません：{e}", found.name()));
                     }
@@ -1255,9 +1256,9 @@ impl Bar {
     fn close_if_left(&self) -> bool {
         let stays = self.active.get()
             || self.busy.get()
-            || self.stays.get()
             || !self.is_visible()
-            || !self.engine.settings().close_on_blur;
+            || !self.engine.settings().close_on_blur
+            || is_fronting(self.operated.take(), Instant::now());
         if !stays {
             self.hide();
         }
@@ -1776,6 +1777,11 @@ fn kept_row(before: &[Found], row: Option<usize>, after: &[Found]) -> usize {
         .min(after.len().saturating_sub(1))
 }
 
+/// `operated` にした操作が、ほかのウィンドウを前に出したとみなせるかの判定。
+fn is_fronting(operated: Option<Instant>, now: Instant) -> bool {
+    operated.is_some_and(|at| now.duration_since(at) <= FRONTING_LIMIT)
+}
+
 /// キーが押されているかの判定。
 fn is_down(key: VIRTUAL_KEY) -> bool {
     // SAFETY: ポインタを渡さない。
@@ -1851,7 +1857,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_ACTIVATE => {
             bar.active.set(true);
-            bar.stays.set(false);
+            bar.operated.set(None);
             // SAFETY: 自分の子ウィンドウだけを渡す。
             let _ = unsafe { SetFocus(Some(bar.edit)) };
         }
@@ -1881,7 +1887,7 @@ unsafe extern "system" fn window_proc(
             let _ = unsafe { InvalidateRect(Some(bar.list), None, false) };
         }
         WM_WARN => {
-            bar.stays.set(false);
+            bar.operated.set(None);
             // SAFETY: `Bar::start` が同じ型の値を送っている。
             bar.warn(&unsafe { take::<String>(lparam) });
         }
@@ -1903,7 +1909,7 @@ unsafe extern "system" fn window_proc(
                 bar.use_changes();
             }
         }
-        WM_DELETED => bar.stays.set(false),
+        WM_DELETED => bar.operated.set(None),
         WM_NOTICE => {
             // SAFETY: `Notices` に渡したメッセージの引数を、そのまま渡す。
             if let Some(change) = unsafe { notices::read(wparam, lparam) } {
@@ -1994,7 +2000,7 @@ unsafe extern "system" fn edit_proc(
     match message {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if lparam.0 & REPEATED == 0 {
-                bar.stays.set(false);
+                bar.operated.set(None);
             }
             let key = wparam.0 as u16;
             let keeps_undo = lparam.0 & REPEATED != 0 && key == VK_Z.0 && bar.key_handled.get();
@@ -2171,6 +2177,16 @@ mod tests {
         assert_eq!(kept_row(&before, Some(2), &list(&["a"])), 0);
         assert_eq!(kept_row(&before, None, &list(&["a", "b"])), 0);
         assert_eq!(kept_row(&[], None, &[]), 0);
+    }
+
+    #[test]
+    fn cls_3_an_operation_fronts_a_window_only_for_10_seconds() {
+        let operated = Instant::now();
+        let after = |seconds: f64| operated + Duration::from_secs_f64(seconds);
+        assert!(is_fronting(Some(operated), after(0.0)));
+        assert!(is_fronting(Some(operated), after(10.0)));
+        assert!(!is_fronting(Some(operated), after(10.1)));
+        assert!(!is_fronting(None, after(0.0)));
     }
 
     #[test]
